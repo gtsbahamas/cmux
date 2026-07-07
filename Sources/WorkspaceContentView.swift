@@ -151,28 +151,50 @@ struct TmuxWorkspacePaneOverlayView: View {
     let flashStartedAt: Date?
     let flashReason: WorkspaceAttentionFlashReason?
 
-    var body: some View {
-        TimelineView(.animation) { timeline in
-            Canvas { context, _ in
-                for rect in unreadRects {
-                    drawUnreadRing(in: &context, rect: rect)
-                }
+    /// Whether the flash animation can still be producing frames. Unread
+    /// rings are static, so a per-frame timeline is only justified while a
+    /// flash is actually in flight — otherwise TimelineView(.animation)
+    /// redraws the Canvas at display rate forever, burning the main thread
+    /// at idle.
+    private var isFlashAnimating: Bool {
+        guard flashRect != nil, let flashStartedAt else { return false }
+        return Date().timeIntervalSince(flashStartedAt)
+            <= FocusFlashPattern.duration + 0.15
+    }
 
-                guard let flashRect,
-                      let flashStartedAt else { return }
-                let elapsed = timeline.date.timeIntervalSince(flashStartedAt)
-                let opacity = FocusFlashPattern.opacity(at: elapsed)
-                guard opacity > 0.001 else { return }
-                drawFlashRing(
-                    in: &context,
-                    rect: flashRect,
-                    opacity: opacity,
-                    reason: flashReason ?? .notificationArrival
-                )
+    var body: some View {
+        Group {
+            if isFlashAnimating {
+                TimelineView(.animation) { timeline in
+                    overlayCanvas(now: timeline.date)
+                }
+            } else {
+                overlayCanvas(now: nil)
             }
         }
         .allowsHitTesting(false)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func overlayCanvas(now: Date?) -> some View {
+        Canvas { context, _ in
+            for rect in unreadRects {
+                drawUnreadRing(in: &context, rect: rect)
+            }
+
+            guard let flashRect,
+                  let flashStartedAt,
+                  let now else { return }
+            let elapsed = now.timeIntervalSince(flashStartedAt)
+            let opacity = FocusFlashPattern.opacity(at: elapsed)
+            guard opacity > 0.001 else { return }
+            drawFlashRing(
+                in: &context,
+                rect: flashRect,
+                opacity: opacity,
+                reason: flashReason ?? .notificationArrival
+            )
+        }
     }
 
     private func drawUnreadRing(in context: inout GraphicsContext, rect: CGRect) {

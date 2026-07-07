@@ -1366,6 +1366,8 @@ private final class WindowTmuxWorkspacePaneOverlayController: NSObject {
 
     func update(state: TmuxWorkspacePaneOverlayRenderState?) {
         guard ensureInstalled() else { return }
+        flashSettleWorkItem?.cancel()
+        flashSettleWorkItem = nil
         if let state {
             model.apply(state)
             hostingView.rootView = TmuxWorkspacePaneOverlayView(
@@ -1376,6 +1378,7 @@ private final class WindowTmuxWorkspacePaneOverlayController: NSObject {
             )
             containerView.alphaValue = 1
             containerView.isHidden = false
+            scheduleFlashSettleRefreshIfNeeded()
         } else {
             model.clear()
             hostingView.rootView = TmuxWorkspacePaneOverlayView(
@@ -1387,6 +1390,27 @@ private final class WindowTmuxWorkspacePaneOverlayController: NSObject {
             containerView.alphaValue = 0
             containerView.isHidden = true
         }
+    }
+
+    private var flashSettleWorkItem: DispatchWorkItem?
+
+    /// Once the flash finishes, swap in a static (non-TimelineView) render so
+    /// the per-frame animation timeline stops instead of ticking forever.
+    private func scheduleFlashSettleRefreshIfNeeded() {
+        guard let startedAt = model.flashStartedAt else { return }
+        let remaining = FocusFlashPattern.duration + 0.2 - Date().timeIntervalSince(startedAt)
+        guard remaining > 0 else { return }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.hostingView.rootView = TmuxWorkspacePaneOverlayView(
+                unreadRects: self.model.unreadRects,
+                flashRect: self.model.flashRect,
+                flashStartedAt: nil,
+                flashReason: self.model.flashReason
+            )
+        }
+        flashSettleWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: item)
     }
 }
 
