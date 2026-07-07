@@ -112,6 +112,17 @@ func cmuxInheritedSurfaceConfig(
     return config
 }
 
+/// Coarse agent activity for the sidebar badge, driven by agent lifecycle
+/// signals (PID registration, desktop notifications, exit) and settable over
+/// the control socket (`set_agent_state` / v2 `agent.state.set`).
+enum AgentActivityState: String, CaseIterable, Sendable {
+    case idle
+    case thinking
+    case awaitingInput = "awaiting-input"
+    case done
+    case errored
+}
+
 struct SidebarStatusEntry: Equatable {
     let key: String
     let value: String
@@ -5543,6 +5554,7 @@ final class Workspace: Identifiable, ObservableObject {
     nonisolated private static let manualUnreadFocusGraceInterval: TimeInterval = 0.2
     nonisolated private static let manualUnreadClearDelayAfterFocusFlash: TimeInterval = 0.2
     @Published var statusEntries: [String: SidebarStatusEntry] = [:]
+    @Published var agentState: AgentActivityState?
     @Published var metadataBlocks: [String: SidebarMetadataBlock] = [:]
     @Published var logEntries: [SidebarLogEntry] = []
     @Published var progress: SidebarProgressState?
@@ -5615,6 +5627,7 @@ final class Workspace: Identifiable, ObservableObject {
                 .eraseToAnyPublisher(),
             sidebarObservationSignal($panelDirectories),
             sidebarObservationSignal($statusEntries),
+            sidebarObservationSignal($agentState),
             sidebarObservationSignal($metadataBlocks),
             sidebarObservationSignal($logEntries),
             sidebarObservationSignal($progress),

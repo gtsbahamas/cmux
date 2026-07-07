@@ -2661,8 +2661,15 @@ class GhosttyApp {
             let actionBody = action.action.desktop_notification.body
                 .flatMap { String(cString: $0) } ?? ""
             performOnMain {
-                // Suppress OSC notifications for workspaces with active Claude hook sessions.
+                // An OSC notification from a workspace running an agent means
+                // the agent wants attention — reflect it in the sidebar badge.
                 let owningManager = AppDelegate.shared?.tabManagerFor(tabId: tabId) ?? AppDelegate.shared?.tabManager
+                if let workspace = owningManager?.tabs.first(where: { $0.id == tabId }),
+                   !workspace.agentPIDs.isEmpty,
+                   workspace.agentState != .awaitingInput {
+                    workspace.agentState = .awaitingInput
+                }
+                // Suppress OSC notifications for workspaces with active Claude hook sessions.
                 if let workspace = owningManager?.tabs.first(where: { $0.id == tabId }),
                    workspace.agentPIDs["claude_code"] != nil {
                     return

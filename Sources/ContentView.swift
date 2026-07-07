@@ -11206,6 +11206,18 @@ private struct TabItemView: View, Equatable {
         lhs.settings == rhs.settings
     }
 
+    // Read in body via `tab` (live updates arrive through the workspace
+    // observation generation, same as tab.title), so no `==` entry needed.
+    static func agentStateBadgeColor(_ state: AgentActivityState) -> Color {
+        switch state {
+        case .idle: return Color.gray.opacity(0.6)
+        case .thinking: return Color.orange
+        case .awaitingInput: return Color.blue
+        case .done: return Color.green
+        case .errored: return Color.red
+        }
+    }
+
     // Use plain references instead of @EnvironmentObject to avoid subscribing
     // to ALL changes on these objects. Body reads use precomputed parameters;
     // action handlers use the plain references without triggering re-evaluation.
@@ -11533,6 +11545,14 @@ private struct TabItemView: View, Equatable {
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundColor(activeSecondaryColor(0.8))
                         .safeHelp(protectedWorkspaceTooltip)
+                }
+
+                if let agentState = tab.agentState {
+                    Circle()
+                        .fill(Self.agentStateBadgeColor(agentState))
+                        .frame(width: 7, height: 7)
+                        .safeHelp("Agent: \(agentState.rawValue)")
+                        .accessibilityLabel("Agent \(agentState.rawValue)")
                 }
 
                 Text(tab.title)

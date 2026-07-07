@@ -1807,6 +1807,12 @@ class TerminalController {
         case "clear_agent_pid":
             return clearAgentPID(args)
 
+        case "set_agent_state":
+            return setAgentState(args)
+
+        case "get_agent_state":
+            return getAgentState(args)
+
         case "clear_meta":
             return clearMeta(args)
 
@@ -2081,6 +2087,34 @@ class TerminalController {
             switch method {
         case "system.ping":
             return v2Ok(id: id, result: ["pong": true])
+
+        // Agent activity badge
+        case "agent.state.set":
+            let state = (params["state"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !state.isEmpty else {
+                return v2Error(id: id, code: "invalid_request", message: "Missing 'state' param")
+            }
+            var setArgs = state
+            if let workspace = params["workspace"] as? String {
+                setArgs += " --tab=\(workspace)"
+            }
+            let setResponse = setAgentState(setArgs)
+            guard setResponse == "OK" else {
+                return v2Error(id: id, code: "invalid_request", message: setResponse)
+            }
+            return v2Ok(id: id, result: ["state": state])
+        case "agent.state.get":
+            var getArgs = ""
+            if let workspace = params["workspace"] as? String {
+                getArgs = "--tab=\(workspace)"
+            }
+            let getResponse = getAgentState(getArgs)
+            guard !getResponse.hasPrefix("ERROR") else {
+                return v2Error(id: id, code: "invalid_request", message: getResponse)
+            }
+            let stateValue: Any = getResponse == "none" ? NSNull() : getResponse
+            return v2Ok(id: id, result: ["state": stateValue])
         case "system.capabilities":
             return v2Ok(id: id, result: v2Capabilities())
 
@@ -2491,6 +2525,8 @@ class TerminalController {
             "system.identify",
             "system.tree",
             "auth.login",
+            "agent.state.set",
+            "agent.state.get",
             "window.list",
             "window.current",
             "window.focus",
@@ -11160,6 +11196,8 @@ class TerminalController {
           set_app_focus <active|inactive|clear> - Override app focus state
           simulate_app_active             - Trigger app active handler
           set_status <key> <value> [--icon=X] [--color=#hex] [--url=X] [--priority=N] [--format=plain|markdown] [--tab=X] - Set a status entry
+          set_agent_state <idle|thinking|awaiting-input|done|errored|clear> [--tab=X] - Set the sidebar agent badge
+          get_agent_state [--tab=X]        - Read the sidebar agent badge
           report_meta <key> <value> [--icon=X] [--color=#hex] [--url=X] [--priority=N] [--format=plain|markdown] [--tab=X] - Set sidebar metadata entry
           report_meta_block <key> [--priority=N] [--tab=X] -- <markdown> - Set freeform sidebar markdown block
           clear_status <key> [--tab=X] - Remove a status entry
@@ -14591,6 +14629,11 @@ class TerminalController {
         DispatchQueue.main.async { [weak self] in
             guard let self, let tab = self.tabForSidebarMutation(id: targetTabId) else { return }
             tab.agentPIDs[key] = pid
+            // A registering agent is running; only seed the badge when nothing
+            // more specific has been reported.
+            if tab.agentState == nil {
+                tab.agentState = .thinking
+            }
         }
         return "OK"
     }
@@ -14610,8 +14653,59 @@ class TerminalController {
         DispatchQueue.main.async { [weak self] in
             guard let self, let tab = self.tabForSidebarMutation(id: targetTabId) else { return }
             tab.agentPIDs.removeValue(forKey: key)
+            // Last agent gone: settle the badge unless an error was reported.
+            if tab.agentPIDs.isEmpty, tab.agentState != nil, tab.agentState != .errored {
+                tab.agentState = .done
+            }
         }
         return "OK"
+    }
+
+    /// Set the sidebar agent badge.
+    /// Usage: set_agent_state <idle|thinking|awaiting-input|done|errored|clear> [--tab=<id>]
+    private func setAgentState(_ args: String) -> String {
+        let parsed = parseOptions(args)
+        let usage = "ERROR: Usage: set_agent_state <"
+            + AgentActivityState.allCases.map(\.rawValue).joined(separator: "|")
+            + "|clear> [--tab=<id>]"
+        guard let raw = parsed.positional.first else { return usage }
+
+        let newState: AgentActivityState?
+        if raw == "clear" {
+            newState = nil
+        } else if let parsedState = AgentActivityState(rawValue: raw) {
+            newState = parsedState
+        } else {
+            return "ERROR: Unknown agent state '\(raw)' — " + usage.dropFirst("ERROR: ".count)
+        }
+
+        let tabResolution = resolveTabIdForSidebarMutation(reportArgs: args, options: parsed.options)
+        guard let targetTabId = tabResolution.tabId else {
+            return tabResolution.error ?? "ERROR: No tab selected"
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let tab = self.tabForSidebarMutation(id: targetTabId) else { return }
+            if tab.agentState != newState {
+                tab.agentState = newState
+            }
+        }
+        return "OK"
+    }
+
+    /// Read the sidebar agent badge. Usage: get_agent_state [--tab=<id>]
+    private func getAgentState(_ args: String) -> String {
+        let parsed = parseOptions(args)
+        let tabResolution = resolveTabIdForSidebarMutation(reportArgs: args, options: parsed.options)
+        guard let targetTabId = tabResolution.tabId else {
+            return tabResolution.error ?? "ERROR: No tab selected"
+        }
+        var result = "none"
+        DispatchQueue.main.sync {
+            if let tab = tabForSidebarMutation(id: targetTabId), let state = tab.agentState {
+                result = state.rawValue
+            }
+        }
+        return result
     }
 
     private func sidebarMetadataLine(_ entry: SidebarStatusEntry) -> String {
