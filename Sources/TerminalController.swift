@@ -48,7 +48,14 @@ class TerminalController {
     private nonisolated(unsafe) var pendingAcceptLoopResumeGeneration: UInt64?
     private nonisolated(unsafe) var listenerStartInProgress = false
     private nonisolated let listenerStateLock = NSLock()
-    private var clientHandlers: [Int32: Thread] = [:]
+    // Client connections are event-driven (DispatchSourceRead), not
+    // thread-per-connection: N clients cost zero dedicated threads, and all
+    // command execution funnels through one serial queue so at most one
+    // socket command contends for the main thread at a time.
+    private nonisolated(unsafe) var socketConnections: [Int32: SocketConnection] = [:]
+    private nonisolated let socketConnectionsLock = NSLock()
+    private nonisolated let socketReadQueue = DispatchQueue(label: "com.cmux.socket-read", qos: .userInitiated)
+    private nonisolated let socketCommandQueue = DispatchQueue(label: "com.cmux.socket-commands", qos: .userInitiated)
     private var tabManager: TabManager?
     private var accessMode: SocketControlMode = .cmuxOnly
     private let myPid = getpid()
@@ -434,6 +441,21 @@ class TerminalController {
     private struct SocketSurfaceKey: Hashable {
         let workspaceId: UUID
         let panelId: UUID
+    }
+
+    /// One accepted control-socket client. `pending` is touched only by the
+    /// connection's read source (serial), `authenticated` only on the serial
+    /// command queue, so neither needs a lock.
+    private final class SocketConnection: @unchecked Sendable {
+        let socket: Int32
+        let readSource: DispatchSourceRead
+        var pending = ""
+        var authenticated = false
+
+        init(socket: Int32, readSource: DispatchSourceRead) {
+            self.socket = socket
+            self.readSource = readSource
+        }
     }
 
     private final class SocketFastPathState: @unchecked Sendable {
@@ -1158,6 +1180,7 @@ class TerminalController {
             close(socketToClose)
         }
         unlink(socketPathToUnlink)
+        cancelAllConnections()
     }
 
     private nonisolated func unlinkSocketPathIfListenerStillInactive(_ path: String) {
@@ -1476,12 +1499,11 @@ class TerminalController {
 
             // Capture peer PID immediately — before the client can disconnect.
             // ncat --send-only closes the connection right after writing, so by
-            // the time a new thread starts the peer may already be gone.
+            // the time the access check runs the peer may already be gone.
             let peerPid = getPeerPid(clientSocket)
 
-            // Handle client in new thread
-            Thread.detachNewThread { [weak self] in
-                self?.handleClient(clientSocket, peerPid: peerPid)
+            socketReadQueue.async { [weak self] in
+                self?.registerClient(clientSocket, peerPid: peerPid)
             }
         }
     }
@@ -1568,63 +1590,104 @@ class TerminalController {
         }
     }
 
-    private func handleClient(_ socket: Int32, peerPid: pid_t? = nil) {
-        defer { close(socket) }
-
+    private func registerClient(_ clientSocket: Int32, peerPid: pid_t?) {
         // In cmuxOnly mode, verify the connecting process is a descendant of cmux.
         // In allowAll mode (env-var only), skip the ancestry check.
         if accessMode == .cmuxOnly {
-            // Use pre-captured peer PID if available (captured in accept loop before
-            // the peer can disconnect), falling back to live lookup.
-            let pid = peerPid ?? getPeerPid(socket)
-            if let pid {
+            if let pid = peerPid ?? getPeerPid(clientSocket) {
                 guard isDescendant(pid) else {
                     let msg = "ERROR: Access denied — only processes started inside cmux can connect\n"
-                    msg.withCString { ptr in _ = write(socket, ptr, strlen(ptr)) }
+                    msg.withCString { ptr in _ = write(clientSocket, ptr, strlen(ptr)) }
+                    close(clientSocket)
                     return
                 }
-            }
-            // If pid is nil, LOCAL_PEERPID failed (peer disconnected before we
-            // could read it — common with ncat --send-only). We still verify the
-            // peer runs as the same user via LOCAL_PEERCRED. This is the same
-            // security boundary as the socket file permissions (0600), so it does
-            // not widen the attack surface. We also require that the peer actually
-            // sent data (checked in the read loop below) — a connect-only probe
-            // with no data is harmless.
-            if pid == nil {
-                guard peerHasSameUID(socket) else {
+            } else {
+                // LOCAL_PEERPID failed (peer disconnected before we could read
+                // it — common with ncat --send-only). We still verify the peer
+                // runs as the same user via LOCAL_PEERCRED. This is the same
+                // security boundary as the socket file permissions (0600), so
+                // it does not widen the attack surface.
+                guard peerHasSameUID(clientSocket) else {
                     let msg = "ERROR: Unable to verify client process\n"
-                    msg.withCString { ptr in _ = write(socket, ptr, strlen(ptr)) }
+                    msg.withCString { ptr in _ = write(clientSocket, ptr, strlen(ptr)) }
+                    close(clientSocket)
                     return
                 }
             }
         }
 
+        // Bound response-write stalls so one wedged client cannot hold the
+        // shared command queue hostage.
+        var sendTimeout = timeval(tv_sec: 2, tv_usec: 0)
+        _ = setsockopt(
+            clientSocket, SOL_SOCKET, SO_SNDTIMEO,
+            &sendTimeout, socklen_t(MemoryLayout<timeval>.size)
+        )
+
+        let source = DispatchSource.makeReadSource(fileDescriptor: clientSocket, queue: socketReadQueue)
+        let connection = SocketConnection(socket: clientSocket, readSource: source)
+        source.setEventHandler { [weak self] in
+            self?.handleReadable(connection)
+        }
+        source.setCancelHandler { [weak self] in
+            close(clientSocket)
+            self?.removeConnection(clientSocket)
+        }
+        socketConnectionsLock.lock()
+        socketConnections[clientSocket] = connection
+        socketConnectionsLock.unlock()
+        source.resume()
+    }
+
+    private func handleReadable(_ connection: SocketConnection) {
+        // One read per readiness event; the level-triggered source re-fires
+        // while more data remains, so we never block on an empty socket.
         var buffer = [UInt8](repeating: 0, count: 4096)
-        var pending = ""
-        var authenticated = false
+        let bytesRead = read(connection.socket, &buffer, buffer.count)
+        guard bytesRead > 0 else {
+            connection.readSource.cancel()
+            return
+        }
 
-        while withListenerState({ isRunning }) {
-            let bytesRead = read(socket, &buffer, buffer.count - 1)
-            guard bytesRead > 0 else { break }
-
-            let chunk = String(bytes: buffer[0..<bytesRead], encoding: .utf8) ?? ""
-            pending.append(chunk)
-
-            while let newlineIndex = pending.firstIndex(of: "\n") {
-                let line = String(pending[..<newlineIndex])
-                pending = String(pending[pending.index(after: newlineIndex)...])
-                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { continue }
-
-                if let authResponse = authResponseIfNeeded(for: trimmed, authenticated: &authenticated) {
-                    writeSocketResponse(authResponse, to: socket)
-                    continue
-                }
-
-                let response = processCommand(trimmed)
-                writeSocketResponse(response, to: socket)
+        connection.pending.append(String(bytes: buffer[0..<bytesRead], encoding: .utf8) ?? "")
+        while let newlineIndex = connection.pending.firstIndex(of: "\n") {
+            let line = String(connection.pending[..<newlineIndex])
+            connection.pending = String(connection.pending[connection.pending.index(after: newlineIndex)...])
+            socketCommandQueue.async { [weak self] in
+                self?.executeSocketLine(line, connection: connection)
             }
+        }
+    }
+
+    private func executeSocketLine(_ line: String, connection: SocketConnection) {
+        guard withListenerState({ isRunning }) else { return }
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        var authenticated = connection.authenticated
+        if let authResponse = authResponseIfNeeded(for: trimmed, authenticated: &authenticated) {
+            connection.authenticated = authenticated
+            writeSocketResponse(authResponse, to: connection.socket)
+            return
+        }
+        connection.authenticated = authenticated
+
+        let response = processCommand(trimmed)
+        writeSocketResponse(response, to: connection.socket)
+    }
+
+    private nonisolated func removeConnection(_ socket: Int32) {
+        socketConnectionsLock.lock()
+        socketConnections.removeValue(forKey: socket)
+        socketConnectionsLock.unlock()
+    }
+
+    private nonisolated func cancelAllConnections() {
+        socketConnectionsLock.lock()
+        let connections = Array(socketConnections.values)
+        socketConnectionsLock.unlock()
+        for connection in connections {
+            connection.readSource.cancel()
         }
     }
 
