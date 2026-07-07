@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
+use ghostty_vt::RenderState;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -543,7 +544,7 @@ fn handle_command(mux: &Arc<Mux>, cmd: Command, writer: &LineWriter) -> anyhow::
         Command::ReadScreen { surface } => {
             let surface = get_surface(mux, surface)?;
             require_pty(&surface)?;
-            let text = surface.try_with_terminal(|t| t.plain_text())??;
+            let text = rendered_screen_text(&surface)?;
             Ok(json!({ "text": text }))
         }
         Command::VtState { surface } => {
@@ -893,6 +894,24 @@ fn handle_command(mux: &Arc<Mux>, cmd: Command, writer: &LineWriter) -> anyhow::
             Ok(json!({}))
         }
     }
+}
+
+fn rendered_screen_text(surface: &crate::Surface) -> anyhow::Result<String> {
+    let mut rs = RenderState::new()?;
+    surface.snapshot(&mut rs)?;
+    let mut lines = Vec::new();
+    rs.walk_rows(|_, _, cells| {
+        let mut line = String::new();
+        for cell in cells {
+            if cell.text.is_empty() {
+                line.push(' ');
+            } else {
+                line.push_str(&cell.text);
+            }
+        }
+        lines.push(line.trim_end().to_string());
+    })?;
+    Ok(lines.join("\n"))
 }
 
 /// Remove the socket file (call on clean shutdown).
