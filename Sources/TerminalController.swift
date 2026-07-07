@@ -49,13 +49,14 @@ class TerminalController {
     private nonisolated(unsafe) var listenerStartInProgress = false
     private nonisolated let listenerStateLock = NSLock()
     // Client connections are event-driven (DispatchSourceRead), not
-    // thread-per-connection: N clients cost zero dedicated threads, and all
-    // command execution funnels through one serial queue so at most one
-    // socket command contends for the main thread at a time.
+    // thread-per-connection: idle clients cost zero dedicated threads. Each
+    // connection executes its commands on its own serial queue, so ordering
+    // holds per client, a long-blocking command stalls only its own
+    // connection, and GCD pools the worker threads instead of the old
+    // one-NSThread-per-socket model.
     private nonisolated(unsafe) var socketConnections: [Int32: SocketConnection] = [:]
     private nonisolated let socketConnectionsLock = NSLock()
     private nonisolated let socketReadQueue = DispatchQueue(label: "com.cmux.socket-read", qos: .userInitiated)
-    private nonisolated let socketCommandQueue = DispatchQueue(label: "com.cmux.socket-commands", qos: .userInitiated)
     private var tabManager: TabManager?
     private var accessMode: SocketControlMode = .cmuxOnly
     private let myPid = getpid()
@@ -444,11 +445,12 @@ class TerminalController {
     }
 
     /// One accepted control-socket client. `pending` is touched only by the
-    /// connection's read source (serial), `authenticated` only on the serial
-    /// command queue, so neither needs a lock.
+    /// connection's read source (serial), `authenticated` only on the
+    /// connection's serial command queue, so neither needs a lock.
     private final class SocketConnection: @unchecked Sendable {
         let socket: Int32
         let readSource: DispatchSourceRead
+        let commandQueue = DispatchQueue(label: "com.cmux.socket-command", qos: .userInitiated)
         var pending = ""
         var authenticated = false
 
@@ -1653,7 +1655,7 @@ class TerminalController {
         while let newlineIndex = connection.pending.firstIndex(of: "\n") {
             let line = String(connection.pending[..<newlineIndex])
             connection.pending = String(connection.pending[connection.pending.index(after: newlineIndex)...])
-            socketCommandQueue.async { [weak self] in
+            connection.commandQueue.async { [weak self] in
                 self?.executeSocketLine(line, connection: connection)
             }
         }
