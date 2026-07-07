@@ -20,12 +20,74 @@ enum TitlebarNewWorkspaceCloudSplitButtonMetrics {
     }
 }
 
+#if DEBUG
+enum TitlebarNewWorkspaceCloudSplitButtonForcedHoverSegment: String, CaseIterable, Identifiable {
+    case newTab
+    case cloudMenu
+    case both
+
+    var id: String { rawValue }
+
+    static func stored(rawValue: String) -> Self {
+        Self(rawValue: rawValue) ?? .newTab
+    }
+
+    fileprivate func includes(_ segment: TitlebarNewWorkspaceCloudSplitButtonSegment) -> Bool {
+        switch (self, segment) {
+        case (.newTab, .newTab), (.cloudMenu, .cloudMenu), (.both, _):
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+enum TitlebarNewWorkspaceCloudSplitButtonDebugSettings {
+    static let alwaysHoverKey = "debugTitlebarSplitButtonAlwaysHover"
+    static let forcedHoverSegmentKey = "debugTitlebarSplitButtonForcedHoverSegment"
+    static let plusPaddingTopKey = "debugTitlebarSplitButtonPlusPaddingTop"
+    static let plusPaddingLeadingKey = "debugTitlebarSplitButtonPlusPaddingLeading"
+    static let plusPaddingBottomKey = "debugTitlebarSplitButtonPlusPaddingBottom"
+    static let plusPaddingTrailingKey = "debugTitlebarSplitButtonPlusPaddingTrailing"
+    static let caretPaddingTopKey = "debugTitlebarSplitButtonCaretPaddingTop"
+    static let caretPaddingLeadingKey = "debugTitlebarSplitButtonCaretPaddingLeading"
+    static let caretPaddingBottomKey = "debugTitlebarSplitButtonCaretPaddingBottom"
+    static let caretPaddingTrailingKey = "debugTitlebarSplitButtonCaretPaddingTrailing"
+
+    static let defaultAlwaysHover = false
+    static let defaultForcedHoverSegment = TitlebarNewWorkspaceCloudSplitButtonForcedHoverSegment.newTab
+    static let defaultPadding = 0.0
+}
+#endif
+
 struct TitlebarNewWorkspaceCloudSplitButton: View {
     let config: TitlebarControlsStyleConfig
     let foregroundColor: Color
     let onNewTab: () -> Void
     @State private var cloudMenuAnchorView: NSView?
     @State private var hoveredSegment: TitlebarNewWorkspaceCloudSplitButtonSegment?
+#if DEBUG
+    @AppStorage(TitlebarNewWorkspaceCloudSplitButtonDebugSettings.alwaysHoverKey)
+    private var debugAlwaysHover = TitlebarNewWorkspaceCloudSplitButtonDebugSettings.defaultAlwaysHover
+    @AppStorage(TitlebarNewWorkspaceCloudSplitButtonDebugSettings.forcedHoverSegmentKey)
+    private var debugForcedHoverSegmentRaw = TitlebarNewWorkspaceCloudSplitButtonDebugSettings.defaultForcedHoverSegment.rawValue
+    @AppStorage(TitlebarNewWorkspaceCloudSplitButtonDebugSettings.plusPaddingTopKey)
+    private var debugPlusPaddingTop = TitlebarNewWorkspaceCloudSplitButtonDebugSettings.defaultPadding
+    @AppStorage(TitlebarNewWorkspaceCloudSplitButtonDebugSettings.plusPaddingLeadingKey)
+    private var debugPlusPaddingLeading = TitlebarNewWorkspaceCloudSplitButtonDebugSettings.defaultPadding
+    @AppStorage(TitlebarNewWorkspaceCloudSplitButtonDebugSettings.plusPaddingBottomKey)
+    private var debugPlusPaddingBottom = TitlebarNewWorkspaceCloudSplitButtonDebugSettings.defaultPadding
+    @AppStorage(TitlebarNewWorkspaceCloudSplitButtonDebugSettings.plusPaddingTrailingKey)
+    private var debugPlusPaddingTrailing = TitlebarNewWorkspaceCloudSplitButtonDebugSettings.defaultPadding
+    @AppStorage(TitlebarNewWorkspaceCloudSplitButtonDebugSettings.caretPaddingTopKey)
+    private var debugCaretPaddingTop = TitlebarNewWorkspaceCloudSplitButtonDebugSettings.defaultPadding
+    @AppStorage(TitlebarNewWorkspaceCloudSplitButtonDebugSettings.caretPaddingLeadingKey)
+    private var debugCaretPaddingLeading = TitlebarNewWorkspaceCloudSplitButtonDebugSettings.defaultPadding
+    @AppStorage(TitlebarNewWorkspaceCloudSplitButtonDebugSettings.caretPaddingBottomKey)
+    private var debugCaretPaddingBottom = TitlebarNewWorkspaceCloudSplitButtonDebugSettings.defaultPadding
+    @AppStorage(TitlebarNewWorkspaceCloudSplitButtonDebugSettings.caretPaddingTrailingKey)
+    private var debugCaretPaddingTrailing = TitlebarNewWorkspaceCloudSplitButtonDebugSettings.defaultPadding
+#endif
 
     private var dropdownWidth: CGFloat {
         TitlebarNewWorkspaceCloudSplitButtonMetrics.dropdownWidth(config: config)
@@ -36,7 +98,12 @@ struct TitlebarNewWorkspaceCloudSplitButton: View {
     }
 
     private var isHovering: Bool {
-        hoveredSegment != nil
+#if DEBUG
+        if debugAlwaysHover {
+            return true
+        }
+#endif
+        return hoveredSegment != nil
     }
 
     private var foregroundOpacity: Double {
@@ -47,11 +114,44 @@ struct TitlebarNewWorkspaceCloudSplitButton: View {
         titlebarControlBorderOpacity(config: config, isHovering: isHovering, isPressed: false, isEnabled: true)
     }
 
+#if DEBUG
+    private var debugForcedHoverSegment: TitlebarNewWorkspaceCloudSplitButtonForcedHoverSegment {
+        TitlebarNewWorkspaceCloudSplitButtonForcedHoverSegment.stored(rawValue: debugForcedHoverSegmentRaw)
+    }
+#endif
+
+    private var plusIconPadding: EdgeInsets {
+#if DEBUG
+        EdgeInsets(
+            top: CGFloat(debugPlusPaddingTop),
+            leading: CGFloat(debugPlusPaddingLeading),
+            bottom: CGFloat(debugPlusPaddingBottom),
+            trailing: CGFloat(debugPlusPaddingTrailing)
+        )
+#else
+        EdgeInsets()
+#endif
+    }
+
+    private var caretIconPadding: EdgeInsets {
+#if DEBUG
+        EdgeInsets(
+            top: CGFloat(debugCaretPaddingTop),
+            leading: CGFloat(debugCaretPaddingLeading),
+            bottom: CGFloat(debugCaretPaddingBottom),
+            trailing: CGFloat(debugCaretPaddingTrailing)
+        )
+#else
+        EdgeInsets()
+#endif
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             Button(action: onNewTab) {
                 Image(systemName: "plus")
                     .font(.system(size: config.iconSize, weight: .medium))
+                    .padding(plusIconPadding)
                     .frame(width: primaryWidth, height: config.buttonSize)
             }
             .buttonStyle(.plain)
@@ -91,6 +191,7 @@ struct TitlebarNewWorkspaceCloudSplitButton: View {
                             size: TitlebarNewWorkspaceCloudSplitButtonMetrics.dropdownIconSize(config: config),
                             weight: .bold
                         ))
+                        .padding(caretIconPadding)
                 }
                 .frame(width: dropdownWidth, height: config.buttonSize)
                 .contentShape(Rectangle())
@@ -139,6 +240,22 @@ struct TitlebarNewWorkspaceCloudSplitButton: View {
     }
 
     private func segmentBackgroundOpacity(for segment: TitlebarNewWorkspaceCloudSplitButtonSegment) -> Double {
+#if DEBUG
+        if debugAlwaysHover {
+            if debugForcedHoverSegment.includes(segment) {
+                return titlebarControlActiveHoverBackgroundOpacity(
+                    isHovering: true,
+                    isPressed: false,
+                    isEnabled: true
+                )
+            }
+            return titlebarControlPassiveHoverBackgroundOpacity(
+                isHovering: true,
+                isPressed: false,
+                isEnabled: true
+            )
+        }
+#endif
         if hoveredSegment == segment {
             return titlebarControlActiveHoverBackgroundOpacity(
                 isHovering: isHovering,
