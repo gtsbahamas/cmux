@@ -10,6 +10,12 @@ import Security
 #if canImport(Sentry)
 import Sentry
 #endif
+#if canImport(ImageIO)
+import ImageIO
+#endif
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 struct CLIError: Error, CustomStringConvertible {
     let message: String
@@ -1400,6 +1406,13 @@ struct CMUXCLI {
 
         if command == "remote-daemon-status" {
             try runRemoteDaemonStatus(commandArgs: commandArgs, jsonOutput: jsonOutput)
+            return
+        }
+
+        // Pure-local: render an image inline via the Kitty graphics protocol.
+        // Emits escape bytes to stdout for the hosting terminal to draw. No socket.
+        if command == "icat" {
+            try runIcat(commandArgs)
             return
         }
 
@@ -8096,6 +8109,103 @@ struct CMUXCLI {
         args.contains(name)
     }
 
+    // MARK: - icat (inline image rendering via the Kitty graphics protocol)
+
+    /// Render an image inline in the current terminal by emitting the Kitty
+    /// graphics protocol to stdout. Pure-local; does not use the socket.
+    private func runIcat(_ commandArgs: [String]) throws {
+        if commandArgs.contains("--help") || commandArgs.contains("-h") {
+            print("""
+            Usage: cmux icat <imagepath> [--width <cols>] [--height <rows>]
+
+            Render an image inline in the current terminal using the Kitty graphics
+            protocol (supported by cmux terminals). Any image format the system can
+            read (PNG, JPEG, GIF, TIFF, HEIC, ...) is accepted and transmitted as PNG.
+
+              --width  <cols>   Scale the image to this many terminal columns
+              --height <rows>   Scale the image to this many terminal rows
+            """)
+            return
+        }
+        guard let rawPath = commandArgs.first(where: { !$0.hasPrefix("-") }) else {
+            throw CLIError(message: "icat: missing <imagepath>. Usage: cmux icat <imagepath> [--width <cols>] [--height <rows>]")
+        }
+        let path = resolvePath(rawPath)
+        guard FileManager.default.fileExists(atPath: path) else {
+            throw CLIError(message: "icat: file not found: \(path)")
+        }
+        let cols = optionValue(commandArgs, name: "--width").flatMap { Int($0) }
+        let rows = optionValue(commandArgs, name: "--height").flatMap { Int($0) }
+
+        let png = try icatPNGData(fromImageAt: path)
+        var out = CMUXCLI.kittyGraphicsSequence(png: png, cols: cols, rows: rows)
+        out.append(Data("\n".utf8))
+        FileHandle.standardOutput.write(out)
+    }
+
+    /// Build the Kitty graphics protocol byte sequence that transmits and
+    /// displays a PNG image inline. Split out from `runIcat` (and left
+    /// `internal`, not `private`) so tests can assert on the framing/chunking
+    /// without going through stdout. `cols`/`rows`, when > 0, scale the image to
+    /// a terminal cell grid (Kitty `c=`/`r=`).
+    static func kittyGraphicsSequence(png: Data, cols: Int?, rows: Int?) -> Data {
+        let payload = Array(png.base64EncodedString().utf8)
+
+        // First-chunk control data: transmit-and-display (a=T), PNG (f=100),
+        // optional cell-grid scaling (c=cols, r=rows).
+        var control = "a=T,f=100"
+        if let cols = cols, cols > 0 { control += ",c=\(cols)" }
+        if let rows = rows, rows > 0 { control += ",r=\(rows)" }
+
+        // The Kitty protocol requires the base64 payload be split into chunks of
+        // at most 4096 bytes, each wrapped in an APC (ESC _G ... ESC \) with m=1
+        // on every chunk but the last (m=0). Control data goes on the first chunk only.
+        let chunkSize = 4096
+        var out = Data()
+        var offset = 0
+        var first = true
+        repeat {
+            let end = min(offset + chunkSize, payload.count)
+            let isLast = end >= payload.count
+            let header = first ? "\u{1B}_G\(control),m=\(isLast ? 0 : 1);"
+                               : "\u{1B}_Gm=\(isLast ? 0 : 1);"
+            out.append(Data(header.utf8))
+            out.append(contentsOf: payload[offset..<end])
+            out.append(Data("\u{1B}\\".utf8))
+            offset = end
+            first = false
+            if isLast { break }
+        } while offset < payload.count
+        return out
+    }
+
+    /// Load an image and return PNG-encoded bytes. PNG input is returned as-is;
+    /// other formats are decoded and re-encoded to PNG via ImageIO.
+    private func icatPNGData(fromImageAt path: String) throws -> Data {
+        let raw = try Data(contentsOf: URL(fileURLWithPath: path))
+        let pngMagic: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        if raw.count >= 8 && Array(raw.prefix(8)) == pngMagic {
+            return raw
+        }
+        #if canImport(ImageIO) && canImport(CoreGraphics)
+        guard let src = CGImageSourceCreateWithData(raw as CFData, nil),
+              let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+            throw CLIError(message: "icat: could not decode image (unsupported format?): \(path)")
+        }
+        let outData = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(outData as CFMutableData, "public.png" as CFString, 1, nil) else {
+            throw CLIError(message: "icat: could not create PNG encoder")
+        }
+        CGImageDestinationAddImage(dest, img, nil)
+        guard CGImageDestinationFinalize(dest) else {
+            throw CLIError(message: "icat: could not encode image as PNG: \(path)")
+        }
+        return outData as Data
+        #else
+        throw CLIError(message: "icat: '\(path)' is not a PNG and image conversion is unavailable on this platform")
+        #endif
+    }
+
     private func replaceToken(_ args: [String], from: String, to: String) -> [String] {
         args.map { $0 == from ? to : $0 }
     }
@@ -13348,6 +13458,7 @@ struct CMUXCLI {
         Commands:
           welcome
           shortcuts
+          icat <imagepath> [--width <cols>] [--height <rows>]
           feedback [--email <email> --body <text> [--image <path> ...]]
           themes [list|set|clear]
           claude-teams [claude-args...]
