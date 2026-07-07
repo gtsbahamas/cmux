@@ -2252,6 +2252,18 @@ class TerminalController {
         case "pane.last":
             return v2Result(id: id, self.v2PaneLast(params: params))
 
+        // Floating pane
+        case "float.create":
+            return v2Result(id: id, self.v2FloatCreate(params: params))
+        case "float.toggle":
+            return v2Result(id: id, self.v2FloatToggle(params: params))
+        case "float.move":
+            return v2Result(id: id, self.v2FloatMove(params: params))
+        case "float.close":
+            return v2Result(id: id, self.v2FloatClose(params: params))
+        case "float.get":
+            return v2Result(id: id, self.v2FloatGet(params: params))
+
         // Notifications
         case "notification.create":
             return v2Result(id: id, self.v2NotificationCreate(params: params))
@@ -3001,7 +3013,21 @@ class TerminalController {
             "title": workspace.title,
             "selected": selected,
             "pinned": workspace.isPinned,
-            "panes": panes
+            "panes": panes,
+            "floating": v2FloatingTreeNode(workspace: workspace)
+        ]
+    }
+
+    /// Floating-pane entry for `system.tree`, or NSNull when the workspace has none.
+    private func v2FloatingTreeNode(workspace: Workspace) -> Any {
+        guard let info = workspace.floatingPaneInfo() else { return NSNull() }
+        return [
+            "id": info.panelId.uuidString,
+            "ref": v2Ref(kind: .surface, uuid: info.panelId),
+            "type": "terminal",
+            "title": info.title,
+            "visible": info.isVisible,
+            "frame": v2FloatFrameDict(info.frame)
         ]
     }
 
@@ -4844,6 +4870,157 @@ class TerminalController {
             // Socket API must be non-interactive: bypass close-confirmation gating.
             ws.closePanel(surfaceId, force: true)
             result = .ok(["workspace_id": ws.id.uuidString, "workspace_ref": v2Ref(kind: .workspace, uuid: ws.id), "surface_id": surfaceId.uuidString, "surface_ref": v2Ref(kind: .surface, uuid: surfaceId), "window_id": v2OrNull(v2ResolveWindowId(tabManager: tabManager)?.uuidString), "window_ref": v2Ref(kind: .window, uuid: v2ResolveWindowId(tabManager: tabManager))])
+        }
+        return result
+    }
+
+    // MARK: - Floating pane commands
+
+    private func v2FloatFrameDict(_ rect: CGRect) -> [String: Any] {
+        [
+            "x": Int(rect.origin.x.rounded()),
+            "y": Int(rect.origin.y.rounded()),
+            "width": Int(rect.size.width.rounded()),
+            "height": Int(rect.size.height.rounded())
+        ]
+    }
+
+    /// Parse x/y/width/height params, falling back to `base` for absent fields.
+    /// Returns nil when no frame field is present at all.
+    private func v2FloatFrame(params: [String: Any], base: CGRect?) -> CGRect? {
+        let x = v2Int(params, "x")
+        let y = v2Int(params, "y")
+        let w = v2Int(params, "width")
+        let h = v2Int(params, "height")
+        if x == nil, y == nil, w == nil, h == nil { return nil }
+        let b = base ?? CGRect(x: 0, y: 0, width: 640, height: 400)
+        return CGRect(
+            x: CGFloat(x ?? Int(b.origin.x)),
+            y: CGFloat(y ?? Int(b.origin.y)),
+            width: CGFloat(w ?? Int(b.size.width)),
+            height: CGFloat(h ?? Int(b.size.height))
+        )
+    }
+
+    private func v2FloatingResult(
+        workspace: Workspace,
+        info: Workspace.FloatingPaneInfo?,
+        tabManager: TabManager
+    ) -> V2CallResult {
+        guard let info else {
+            return .err(code: "not_found", message: "No floating pane in workspace", data: nil)
+        }
+        let windowId = v2ResolveWindowId(tabManager: tabManager)
+        return .ok([
+            "window_id": v2OrNull(windowId?.uuidString),
+            "window_ref": v2Ref(kind: .window, uuid: windowId),
+            "workspace_id": workspace.id.uuidString,
+            "workspace_ref": v2Ref(kind: .workspace, uuid: workspace.id),
+            "surface_id": info.panelId.uuidString,
+            "surface_ref": v2Ref(kind: .surface, uuid: info.panelId),
+            "type": "terminal",
+            "title": info.title,
+            "visible": info.isVisible,
+            "frame": v2FloatFrameDict(info.frame)
+        ])
+    }
+
+    private func v2FloatCreate(params: [String: Any]) -> V2CallResult {
+        guard let tabManager = v2ResolveTabManager(params: params) else {
+            return .err(code: "unavailable", message: "TabManager not available", data: nil)
+        }
+        var result: V2CallResult = .err(code: "internal_error", message: "Failed to create floating pane", data: nil)
+        v2MainSync {
+            guard let ws = v2ResolveWorkspace(params: params, tabManager: tabManager) else {
+                result = .err(code: "not_found", message: "Workspace not found", data: nil)
+                return
+            }
+            let frame = v2FloatFrame(params: params, base: nil)
+            let info = ws.socketPresentFloatingTerminal(frame: frame)
+            result = v2FloatingResult(workspace: ws, info: info, tabManager: tabManager)
+        }
+        return result
+    }
+
+    private func v2FloatToggle(params: [String: Any]) -> V2CallResult {
+        guard let tabManager = v2ResolveTabManager(params: params) else {
+            return .err(code: "unavailable", message: "TabManager not available", data: nil)
+        }
+        var result: V2CallResult = .err(code: "internal_error", message: "Failed to toggle floating pane", data: nil)
+        v2MainSync {
+            guard let ws = v2ResolveWorkspace(params: params, tabManager: tabManager) else {
+                result = .err(code: "not_found", message: "Workspace not found", data: nil)
+                return
+            }
+            let info = ws.socketToggleFloatingTerminal()
+            result = v2FloatingResult(workspace: ws, info: info, tabManager: tabManager)
+        }
+        return result
+    }
+
+    private func v2FloatMove(params: [String: Any]) -> V2CallResult {
+        guard let tabManager = v2ResolveTabManager(params: params) else {
+            return .err(code: "unavailable", message: "TabManager not available", data: nil)
+        }
+        var result: V2CallResult = .err(code: "internal_error", message: "Failed to move floating pane", data: nil)
+        v2MainSync {
+            guard let ws = v2ResolveWorkspace(params: params, tabManager: tabManager) else {
+                result = .err(code: "not_found", message: "Workspace not found", data: nil)
+                return
+            }
+            guard let current = ws.floatingPaneInfo() else {
+                result = .err(code: "not_found", message: "No floating pane in workspace", data: nil)
+                return
+            }
+            guard let frame = v2FloatFrame(params: params, base: current.frame) else {
+                result = .err(code: "invalid_params", message: "Provide at least one of x, y, width, height", data: nil)
+                return
+            }
+            let info = ws.socketSetFloatingFrame(frame)
+            result = v2FloatingResult(workspace: ws, info: info, tabManager: tabManager)
+        }
+        return result
+    }
+
+    private func v2FloatClose(params: [String: Any]) -> V2CallResult {
+        guard let tabManager = v2ResolveTabManager(params: params) else {
+            return .err(code: "unavailable", message: "TabManager not available", data: nil)
+        }
+        var result: V2CallResult = .err(code: "internal_error", message: "Failed to close floating pane", data: nil)
+        v2MainSync {
+            guard let ws = v2ResolveWorkspace(params: params, tabManager: tabManager) else {
+                result = .err(code: "not_found", message: "Workspace not found", data: nil)
+                return
+            }
+            let closed = ws.socketCloseFloatingTerminal()
+            result = .ok([
+                "workspace_id": ws.id.uuidString,
+                "workspace_ref": v2Ref(kind: .workspace, uuid: ws.id),
+                "closed": closed
+            ])
+        }
+        return result
+    }
+
+    private func v2FloatGet(params: [String: Any]) -> V2CallResult {
+        guard let tabManager = v2ResolveTabManager(params: params) else {
+            return .err(code: "unavailable", message: "TabManager not available", data: nil)
+        }
+        var result: V2CallResult = .err(code: "internal_error", message: "Failed to read floating pane", data: nil)
+        v2MainSync {
+            guard let ws = v2ResolveWorkspace(params: params, tabManager: tabManager) else {
+                result = .err(code: "not_found", message: "Workspace not found", data: nil)
+                return
+            }
+            if let info = ws.floatingPaneInfo() {
+                result = v2FloatingResult(workspace: ws, info: info, tabManager: tabManager)
+            } else {
+                result = .ok([
+                    "workspace_id": ws.id.uuidString,
+                    "workspace_ref": v2Ref(kind: .workspace, uuid: ws.id),
+                    "floating": NSNull()
+                ])
+            }
         }
         return result
     }

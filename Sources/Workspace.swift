@@ -247,14 +247,28 @@ extension Workspace {
         let tree = bonsplitController.treeSnapshot()
         let layout = sessionLayoutSnapshot(from: tree)
 
+        // The floating pane is captured separately (`floating` below), not in the
+        // normal panel list — it is not part of the split layout tree.
+        let floatingPanelId = floatingPaneState?.panelId
         let orderedPanelIds = sidebarOrderedPanelIds()
         var seen: Set<UUID> = []
+        if let floatingPanelId { seen.insert(floatingPanelId) }
         var allPanelIds: [UUID] = []
         for panelId in orderedPanelIds where seen.insert(panelId).inserted {
             allPanelIds.append(panelId)
         }
         for panelId in panels.keys.sorted(by: { $0.uuidString < $1.uuidString }) where seen.insert(panelId).inserted {
             allPanelIds.append(panelId)
+        }
+
+        let floatingSnapshot: SessionFloatingPaneSnapshot? = floatingPaneState.map { state in
+            let directory = floatingTerminalPanel?.directory
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return SessionFloatingPaneSnapshot(
+                frame: SessionRectSnapshot(state.frame),
+                isVisible: state.isVisible,
+                directory: (directory?.isEmpty == false) ? directory : nil
+            )
         }
 
         let panelSnapshots = allPanelIds
@@ -300,7 +314,8 @@ extension Workspace {
             statusEntries: statusSnapshots,
             logEntries: logSnapshots,
             progress: progressSnapshot,
-            gitBranch: gitBranchSnapshot
+            gitBranch: gitBranchSnapshot,
+            floating: floatingSnapshot
         )
     }
 
@@ -359,6 +374,10 @@ extension Workspace {
             focusPanel(fallbackFocusedPanelId)
         } else {
             scheduleFocusReconcile()
+        }
+
+        if let floating = snapshot.floating {
+            restoreFloatingTerminal(from: floating)
         }
     }
 
@@ -5509,6 +5528,16 @@ final class Workspace: Identifiable, ObservableObject {
     var onClosedBrowserPanel: ((ClosedBrowserPanelRestoreSnapshot) -> Void)?
     weak var owningTabManager: TabManager?
 
+    // MARK: - Floating pane
+
+    /// Serializable state of this workspace's floating terminal pane, if any.
+    /// The floating `TerminalPanel` itself lives in `panels` (no bonsplit tab).
+    @Published private(set) var floatingPaneState: FloatingPaneState?
+
+    /// The detached window controller hosting the floating pane. Not serialized;
+    /// rebuilt from `floatingPaneState` on restore. Strongly retained here.
+    private var floatingController: FloatingTerminalPaneController?
+
 
     // Closing tabs mutates split layout immediately; terminal views handle their own AppKit
     // layout/size synchronization.
@@ -7731,6 +7760,238 @@ final class Workspace: Identifiable, ObservableObject {
             )
         }
         return newPanel
+    }
+
+    // MARK: - Floating terminal pane
+
+    /// The floating terminal panel, if one exists.
+    var floatingTerminalPanel: TerminalPanel? {
+        guard let panelId = floatingPaneState?.panelId else { return nil }
+        return panels[panelId] as? TerminalPanel
+    }
+
+    private func currentFloatingPaneAppearance() -> PanelAppearance {
+        PanelAppearance.fromConfig(GhosttyConfig.load())
+    }
+
+    /// Cmd+Shift+O entry point: create the floating pane if absent, otherwise
+    /// toggle its window visibility.
+    func toggleFloatingTerminal() {
+        guard let controller = floatingController else {
+            createFloatingTerminal(focus: true)
+            return
+        }
+        if controller.isWindowVisible {
+            hideFloatingTerminal()
+        } else {
+            showFloatingTerminal()
+        }
+    }
+
+    /// Create the floating terminal pane. No-op (re-show) if one already exists.
+    @discardableResult
+    func createFloatingTerminal(
+        frame: CGRect? = nil,
+        focus: Bool = true,
+        existingPanelId: UUID? = nil,
+        makeVisible: Bool = true,
+        workingDirectoryOverride: String? = nil
+    ) -> TerminalPanel? {
+        if floatingController != nil {
+            if makeVisible { showFloatingTerminal(focus: focus) }
+            return floatingTerminalPanel
+        }
+
+        let overrideDirectory = workingDirectoryOverride?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let inheritedDirectory = focusedTerminalPanel?.directory
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedDirectory = (overrideDirectory?.isEmpty == false) ? overrideDirectory : inheritedDirectory
+        let workingDirectory = (resolvedDirectory?.isEmpty == false) ? resolvedDirectory : nil
+
+        let panel: TerminalPanel
+        if let existingPanelId, let existing = panels[existingPanelId] as? TerminalPanel {
+            panel = existing
+        } else {
+            panel = TerminalPanel(
+                workspaceId: id,
+                context: GHOSTTY_SURFACE_CONTEXT_SPLIT,
+                configTemplate: nil,
+                workingDirectory: workingDirectory,
+                portOrdinal: portOrdinal
+            )
+            configureTerminalPanel(panel)
+            panels[panel.id] = panel
+            panelTitles[panel.id] = panel.displayTitle
+        }
+
+        let resolvedFrame = FloatingTerminalPaneController.sanitizedFrame(
+            frame ?? FloatingTerminalPaneController.defaultFrame()
+        )
+        let controller = FloatingTerminalPaneController(
+            panel: panel,
+            frame: resolvedFrame,
+            appearance: currentFloatingPaneAppearance()
+        )
+        controller.onFrameChange = { [weak self] rect in
+            self?.updateFloatingFrame(rect)
+        }
+        controller.onClose = { [weak self] in
+            self?.closeFloatingTerminal()
+        }
+        floatingController = controller
+        floatingPaneState = FloatingPaneState(
+            panelId: panel.id,
+            frame: resolvedFrame,
+            isVisible: makeVisible
+        )
+        // Only actually order the window front when this workspace is on screen.
+        // A restored, non-selected workspace shows its pane on selection instead.
+        if makeVisible && isSelectedWorkspace {
+            controller.show(focus: focus)
+        }
+        return panel
+    }
+
+    /// Recreate the floating pane from a session snapshot on restore.
+    func restoreFloatingTerminal(from snapshot: SessionFloatingPaneSnapshot) {
+        createFloatingTerminal(
+            frame: snapshot.frame.cgRect,
+            focus: false,
+            makeVisible: snapshot.isVisible,
+            workingDirectoryOverride: snapshot.directory
+        )
+    }
+
+    /// Mark the floating pane visible and, if this workspace is on screen, show it.
+    func showFloatingTerminal(focus: Bool = true) {
+        guard floatingController != nil, var state = floatingPaneState else { return }
+        state.isVisible = true
+        floatingPaneState = state
+        _ = focus
+        if isSelectedWorkspace {
+            floatingController?.show()
+        }
+    }
+
+    /// Mark the floating pane hidden and order its window out.
+    func hideFloatingTerminal() {
+        guard var state = floatingPaneState else { return }
+        state.isVisible = false
+        floatingPaneState = state
+        floatingController?.hideWindow()
+    }
+
+    /// Called on workspace selection: show the floating window if the user's
+    /// visibility intent is "visible".
+    func showFloatingPaneIfIntended() {
+        guard let state = floatingPaneState, state.isVisible else { return }
+        floatingController?.show(focus: false)
+    }
+
+    /// Called on workspace deselection: order the floating window out without
+    /// changing the persisted visibility intent.
+    func hideFloatingPaneWindow() {
+        floatingController?.hideWindow()
+    }
+
+    /// Persist a user-driven move/resize of the floating window.
+    func updateFloatingFrame(_ rect: CGRect) {
+        guard var state = floatingPaneState else { return }
+        let sanitized = FloatingTerminalPaneController.sanitizedFrame(rect)
+        guard state.frame != sanitized else { return }
+        state.frame = sanitized
+        floatingPaneState = state
+    }
+
+    /// Fully close and destroy the floating pane.
+    func closeFloatingTerminal() {
+        let controller = floatingController
+        let panelId = floatingPaneState?.panelId
+        floatingController = nil
+        floatingPaneState = nil
+        controller?.teardown()
+        if let panelId {
+            panels.removeValue(forKey: panelId)
+            panelTitles.removeValue(forKey: panelId)
+        }
+    }
+
+    /// Whether this workspace is the one currently selected in its window.
+    private var isSelectedWorkspace: Bool {
+        owningTabManager?.selectedTabId == id
+    }
+
+    // MARK: - Floating pane: socket API surface
+
+    /// Snapshot of the floating pane for socket responses and `system.tree`.
+    struct FloatingPaneInfo {
+        let panelId: UUID
+        let frame: CGRect
+        let isVisible: Bool
+        let title: String
+    }
+
+    func floatingPaneInfo() -> FloatingPaneInfo? {
+        guard let state = floatingPaneState, let panel = floatingTerminalPanel else { return nil }
+        return FloatingPaneInfo(
+            panelId: state.panelId,
+            frame: state.frame,
+            isVisible: state.isVisible,
+            title: panel.displayTitle
+        )
+    }
+
+    /// Show the floating window without stealing app focus (socket-safe).
+    private func presentFloatingWindowWithoutFocus() {
+        guard var state = floatingPaneState else { return }
+        state.isVisible = true
+        floatingPaneState = state
+        floatingController?.show(focus: false)
+    }
+
+    /// Socket `float.create`: create (if absent) and present the floating pane.
+    @discardableResult
+    func socketPresentFloatingTerminal(frame: CGRect? = nil) -> FloatingPaneInfo? {
+        if floatingController == nil {
+            createFloatingTerminal(frame: frame, focus: false, makeVisible: true)
+        } else if let frame {
+            floatingController?.setFrame(frame)
+            updateFloatingFrame(frame)
+        }
+        presentFloatingWindowWithoutFocus()
+        return floatingPaneInfo()
+    }
+
+    /// Socket `float.toggle`: create-and-show if absent, else flip visibility.
+    @discardableResult
+    func socketToggleFloatingTerminal() -> FloatingPaneInfo? {
+        if floatingController == nil {
+            return socketPresentFloatingTerminal()
+        }
+        if floatingPaneState?.isVisible == true {
+            hideFloatingTerminal()
+        } else {
+            presentFloatingWindowWithoutFocus()
+        }
+        return floatingPaneInfo()
+    }
+
+    /// Socket `float.move`: reposition/resize the floating window.
+    @discardableResult
+    func socketSetFloatingFrame(_ rect: CGRect) -> FloatingPaneInfo? {
+        guard floatingController != nil else { return nil }
+        floatingController?.setFrame(rect)
+        updateFloatingFrame(rect)
+        return floatingPaneInfo()
+    }
+
+    /// Socket `float.close`: destroy the floating pane. Returns whether one existed.
+    @discardableResult
+    func socketCloseFloatingTerminal() -> Bool {
+        guard floatingController != nil else { return false }
+        closeFloatingTerminal()
+        return true
     }
 
     private func remoteTerminalStartupCommand() -> String? {

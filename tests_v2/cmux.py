@@ -559,6 +559,72 @@ class cmux:
         # In v2, surface_id is the panel UUID.
         self.focus_surface(surface_id)
 
+    # ---------------------------------------------------------------------
+    # Floating pane
+    # ---------------------------------------------------------------------
+
+    def _float_params(
+        self,
+        workspace: Union[str, int, None] = None,
+        x: Optional[int] = None,
+        y: Optional[int] = None,
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {}
+        if workspace is not None:
+            params["workspace_id"] = self._resolve_workspace_id(workspace)
+        if x is not None:
+            params["x"] = int(x)
+        if y is not None:
+            params["y"] = int(y)
+        if width is not None:
+            params["width"] = int(width)
+        if height is not None:
+            params["height"] = int(height)
+        return params
+
+    def float_create(
+        self,
+        workspace: Union[str, int, None] = None,
+        x: Optional[int] = None,
+        y: Optional[int] = None,
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+    ) -> dict:
+        return self._call("float.create", self._float_params(workspace, x, y, width, height)) or {}
+
+    def float_toggle(self, workspace: Union[str, int, None] = None) -> dict:
+        return self._call("float.toggle", self._float_params(workspace)) or {}
+
+    def float_move(
+        self,
+        workspace: Union[str, int, None] = None,
+        x: Optional[int] = None,
+        y: Optional[int] = None,
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+    ) -> dict:
+        return self._call("float.move", self._float_params(workspace, x, y, width, height)) or {}
+
+    def float_close(self, workspace: Union[str, int, None] = None) -> dict:
+        return self._call("float.close", self._float_params(workspace)) or {}
+
+    def float_get(self, workspace: Union[str, int, None] = None) -> dict:
+        return self._call("float.get", self._float_params(workspace)) or {}
+
+    def system_tree(self) -> dict:
+        return self._call("system.tree", {}) or {}
+
+    def workspace_tree_node(self, workspace_id: str) -> Optional[dict]:
+        """Find a workspace node (with its `floating` field) in system.tree."""
+        tree = self.system_tree()
+        for window in tree.get("windows") or []:
+            for ws in window.get("workspaces") or []:
+                if ws.get("id") == workspace_id:
+                    return ws
+        return None
+
     def new_split(self, direction: str) -> str:
         res = self._call("surface.split", {"direction": direction}) or {}
         sid = res.get("surface_id")

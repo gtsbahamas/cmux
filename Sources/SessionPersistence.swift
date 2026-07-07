@@ -327,6 +327,16 @@ indirect enum SessionWorkspaceLayoutSnapshot: Codable, Sendable {
     }
 }
 
+/// Persisted state of a workspace's floating terminal pane. The floating pane
+/// is not part of the split layout tree, so it is captured separately here. A
+/// fresh terminal surface is created on restore (session restore never reuses
+/// a live PTY), seeded with `directory`.
+struct SessionFloatingPaneSnapshot: Codable, Sendable {
+    var frame: SessionRectSnapshot
+    var isVisible: Bool
+    var directory: String?
+}
+
 struct SessionWorkspaceSnapshot: Codable, Sendable {
     var processTitle: String
     var customTitle: String?
@@ -340,6 +350,8 @@ struct SessionWorkspaceSnapshot: Codable, Sendable {
     var logEntries: [SessionLogEntrySnapshot]
     var progress: SessionProgressSnapshot?
     var gitBranch: SessionGitBranchSnapshot?
+    /// Optional so older session files decode without a version bump.
+    var floating: SessionFloatingPaneSnapshot? = nil
 }
 
 struct SessionTabManagerSnapshot: Codable, Sendable {

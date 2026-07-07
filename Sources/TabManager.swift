@@ -761,6 +761,7 @@ class TabManager: ObservableObject {
                 if let selectedTabId = self.selectedTabId {
                     self.dismissFocusedPanelNotificationIfActive(tabId: selectedTabId)
                 }
+                self.updateFloatingPaneVisibilityForSelectionChange(previousTabId: previousTabId)
 #if DEBUG
                 let dtMs = self.debugWorkspaceSwitchStartTime > 0
                     ? (CACurrentMediaTime() - self.debugWorkspaceSwitchStartTime) * 1000
@@ -2795,6 +2796,20 @@ class TabManager: ObservableObject {
 
     // Keep selectTab as convenience alias
     func selectTab(_ tab: Workspace) { selectWorkspace(tab) }
+
+    /// Coordinate floating-pane window visibility across a workspace switch:
+    /// hide the outgoing workspace's floating window and show the incoming
+    /// one's (if the user intends it visible).
+    private func updateFloatingPaneVisibilityForSelectionChange(previousTabId: UUID?) {
+        if let previousTabId, previousTabId != selectedTabId,
+           let previous = tabs.first(where: { $0.id == previousTabId }) {
+            previous.hideFloatingPaneWindow()
+        }
+        if let selectedTabId,
+           let selected = tabs.first(where: { $0.id == selectedTabId }) {
+            selected.showFloatingPaneIfIntended()
+        }
+    }
 
     private func confirmClose(title: String, message: String, acceptCmdD: Bool) -> Bool {
         if let confirmCloseHandler {

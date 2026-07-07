@@ -646,6 +646,13 @@ struct cmuxApp: App {
                     _ = activeTabManager.reopenMostRecentlyClosedBrowserPanel()
                 }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button(String(localized: "menu.file.toggleFloatingTerminal", defaultValue: "Toggle Floating Terminal")) {
+                    activeTabManager.selectedWorkspace?.toggleFloatingTerminal()
+                }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
             }
 
             // Find
