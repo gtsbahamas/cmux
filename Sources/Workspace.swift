@@ -6669,8 +6669,10 @@ final class Workspace: Identifiable, ObservableObject {
             )
         }
 
-        // If this is the only panel and no custom title, update workspace title
-        if panels.count == 1, customTitle == nil {
+        // The sole panel — or the focused panel of a split — drives the
+        // workspace title, so sidebar activity stays live even when this
+        // workspace is not the selected one.
+        if panels.count == 1 || panelId == focusedPanelId, customTitle == nil {
             if self.title != trimmed {
                 self.title = trimmed
                 didMutate = true
@@ -9078,6 +9080,9 @@ final class Workspace: Identifiable, ObservableObject {
         }
         gitBranch = panelGitBranches[targetPanelId]
         pullRequest = panelPullRequests[targetPanelId]
+        if let panelTitle = panelTitles[targetPanelId] {
+            applyProcessTitle(panelTitle)
+        }
     }
 
     /// Reconcile focus/first-responder convergence.
