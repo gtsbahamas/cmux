@@ -1786,6 +1786,9 @@ struct CMUXCLI {
         case "tree":
             try runTreeCommand(commandArgs: commandArgs, client: client, jsonOutput: jsonOutput, idFormat: idFormat)
 
+        case "float":
+            try runFloatCommand(commandArgs: commandArgs, client: client, windowId: windowId, jsonOutput: jsonOutput, idFormat: idFormat)
+
         case "focus-pane":
             let workspaceArg = workspaceFromArgsOrEnv(commandArgs, windowOverride: windowId)
             guard let paneRaw = optionValue(commandArgs, name: "--pane") ?? commandArgs.first else {
@@ -8214,6 +8217,73 @@ struct CMUXCLI {
         }
     }
 
+    private func runFloatCommand(
+        commandArgs: [String],
+        client: SocketClient,
+        windowId: String?,
+        jsonOutput: Bool,
+        idFormat: CLIIDFormat
+    ) throws {
+        // commandArgs are the args after "float"; the sub-subcommand is the first non-flag.
+        let sub = (commandArgs.first(where: { !$0.hasPrefix("-") }) ?? "toggle").lowercased()
+
+        let workspaceArg = workspaceFromArgsOrEnv(commandArgs, windowOverride: windowId)
+        var params: [String: Any] = [:]
+        let wsId = try normalizeWorkspaceHandle(workspaceArg, client: client)
+        if let wsId { params["workspace_id"] = wsId }
+
+        func addFrameParams() {
+            for name in ["--x", "--y", "--width", "--height"] {
+                if let raw = optionValue(commandArgs, name: name), let value = Int(raw) {
+                    params[String(name.dropFirst(2))] = value
+                }
+            }
+        }
+
+        let method: String
+        switch sub {
+        case "create", "show", "new", "summon":
+            addFrameParams(); method = "float.create"
+        case "toggle":
+            method = "float.toggle"
+        case "move", "resize":
+            addFrameParams(); method = "float.move"
+        case "close", "destroy":
+            method = "float.close"
+        case "get", "info", "status":
+            method = "float.get"
+        default:
+            throw CLIError(message: "Unknown float subcommand: \(sub). Usage: cmux float <create|toggle|move|close|get> [--x N] [--y N] [--width N] [--height N] [--workspace <handle>]")
+        }
+
+        let payload = try client.sendV2(method: method, params: params)
+        printV2Payload(
+            payload,
+            jsonOutput: jsonOutput,
+            idFormat: idFormat,
+            fallbackText: floatSummary(payload, method: method, idFormat: idFormat)
+        )
+    }
+
+    private func floatSummary(_ payload: [String: Any], method: String, idFormat: CLIIDFormat) -> String {
+        if method == "float.close" {
+            return ((payload["closed"] as? Bool) == true) ? "Closed floating pane" : "No floating pane to close"
+        }
+        if payload["floating"] is NSNull {
+            return "No floating pane"
+        }
+        var extra = ""
+        if let visible = payload["visible"] as? Bool {
+            extra += visible ? " [visible]" : " [hidden]"
+        }
+        if let frame = payload["frame"] as? [String: Any] {
+            let x = frame["x"] ?? 0, y = frame["y"] ?? 0
+            let w = frame["width"] ?? 0, h = frame["height"] ?? 0
+            extra += " \(w)x\(h)@\(x),\(y)"
+        }
+        return v2OKSummary(payload, idFormat: idFormat, kinds: ["surface", "workspace"]) + extra
+    }
+
     private func parseTreeCommandOptions(_ args: [String]) throws -> TreeCommandOptions {
         let (workspaceOpt, rem0) = parseOption(args, name: "--workspace")
         if rem0.contains("--workspace") {
@@ -8634,8 +8704,12 @@ struct CMUXCLI {
                 lines.append("\(workspaceBranch)\(treeWorkspaceLabel(workspace, idFormat: idFormat))")
 
                 let panes = workspace["panes"] as? [[String: Any]] ?? []
+                let floating = workspace["floating"] as? [String: Any]
+                let hasFloating = floating != nil
                 for (paneIndex, pane) in panes.enumerated() {
-                    let paneIsLast = paneIndex == panes.count - 1
+                    // The floating pane renders as an extra sibling after the panes,
+                    // so the last pane keeps a ├── when a floating pane follows.
+                    let paneIsLast = (paneIndex == panes.count - 1) && !hasFloating
                     let paneBranch = paneIsLast ? "└── " : "├── "
                     let paneIndent = paneIsLast ? "    " : "│   "
                     lines.append("\(workspaceIndent)\(paneBranch)\(treePaneLabel(pane, idFormat: idFormat))")
@@ -8646,6 +8720,9 @@ struct CMUXCLI {
                         let surfaceBranch = surfaceIsLast ? "└── " : "├── "
                         lines.append("\(workspaceIndent)\(paneIndent)\(surfaceBranch)\(treeSurfaceLabel(surface, idFormat: idFormat))")
                     }
+                }
+                if let floating {
+                    lines.append("\(workspaceIndent)└── \(treeFloatingLabel(floating, idFormat: idFormat))")
                 }
             }
         }
@@ -8675,6 +8752,23 @@ struct CMUXCLI {
         }
         if (workspace["active"] as? Bool) == true {
             parts.append("◀ active")
+        }
+        return parts.joined(separator: " ")
+    }
+
+    private func treeFloatingLabel(_ floating: [String: Any], idFormat: CLIIDFormat) -> String {
+        var parts = ["floating \(textHandle(floating, idFormat: idFormat))"]
+        let type = ((floating["type"] as? String) ?? "terminal").trimmingCharacters(in: .whitespacesAndNewlines)
+        parts.append("[\(type.isEmpty ? "terminal" : type)]")
+        let title = (floating["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !title.isEmpty {
+            parts.append("\"\(title)\"")
+        }
+        parts.append((floating["visible"] as? Bool) == true ? "[visible]" : "[hidden]")
+        if let frame = floating["frame"] as? [String: Any] {
+            let x = frame["x"] ?? 0, y = frame["y"] ?? 0
+            let w = frame["width"] ?? 0, h = frame["height"] ?? 0
+            parts.append("\(w)x\(h)@\(x),\(y)")
         }
         return parts.joined(separator: " ")
     }
