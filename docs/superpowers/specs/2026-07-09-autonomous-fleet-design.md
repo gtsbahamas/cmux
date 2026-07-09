@@ -23,7 +23,7 @@ the [queue] to me."
 | 1 | Auth mechanism | Long-lived OAuth tokens (`claude setup-token`) injected via `CLAUDE_CODE_OAUTH_TOKEN` ("approach B"). One shared `~/.claude`; no per-account `CLAUDE_CONFIG_DIR`, no keychain-item swapping. | Ty |
 | 2 | Mid-task limit behavior | Fully automatic: kill session → swap token → `--resume <session-id>` → auto-send `continue`. | Ty |
 | 3 | Model-specific limit | Rotate account, keep model (never silently downgrade). | Ty |
-| 4 | Account management | CLI-first: `cmux account add/list/remove/reorder/switch`. Tokens in Keychain; registry file has no secrets. | Ty |
+| 4 | Account management | CLI-first: `cmux account add/list/remove/reorder/switch`. Tokens as 0o600 App Support files (amended from Keychain — see §4.1); registry file has no secrets. | Ty (CLI-first); amendment per repo precedent |
 | 5 | Rotation selection | Usage-aware (poll per-account usage); degrade to next-in-order-skipping-dry if the endpoint is unavailable. | Ty |
 | 6 | Spec structure | One combined spec for both subsystems. | Ty |
 | 7 | Local queue UI | Floating overlay panel (rides `feat/floating-overlay-panes` infra), hotkey toggle, sidebar count badge. | Ty ("floating bar is fine") |
@@ -85,27 +85,37 @@ structurally avoided.
 ## 4. Subscription switcher
 
 ### 4.1 Account registry & tokens
-- `accounts.json` (Application Support): `[{name, order, addedAt, dry:
-  {session?: until, week?: until, model?: {opus: until, …}}, invalid: Bool,
-  lastUsage: {session%, week%, perModel%, fetchedAt}}]` + `activeAccount`.
-  **No tokens in this file.**
-- Keychain: one item per account, service `cmux-claude-account`, account =
-  registry name.
+- `registry.json` (Application Support `cmux/claude-accounts/`): `[{name,
+  order, addedAt, dry: {session?: until, week?: until, model?: {opus: until,
+  …}}, invalid: Bool, lastUsage: {session%, week%, perModel%, fetchedAt}}]`.
+  Active account = a one-line `active` pointer file beside it.
+  **No tokens in the registry.**
+- Tokens: one `0o600` file per account (`<name>.token`) in the same `0o700`
+  directory, written atomically. **[AMENDED 2026-07-09]** The spec originally
+  said Keychain; code exploration found cmux has zero Keychain-write code and
+  deliberately migrated OFF Keychain to exactly this file pattern
+  (`SocketControlPasswordStore`, `Sources/SocketControlSettings.swift:134,176`)
+  — likely because per-tag debug bundle IDs would each trigger Keychain ACL
+  prompts. Tokens follow the repo's established secret store instead.
 - `cmux account add <name>`: hidden-input token prompt → live validation
   (usage fetch; fallback: minimal authenticated call) → store. `remove`
   deletes both halves. `switch` flips `activeAccount` for future launches only
   (running sessions are untouched).
 
 ### 4.2 Injection (wrapper change)
-Before exec, the wrapper asks the socket for the active account's token
-(bounded timeout, same pattern as the existing `ping` guard):
-- Token returned → `export CLAUDE_CODE_OAUTH_TOKEN`, plus
-  `CMUX_CLAUDE_ACCOUNT=<name>` for attribution in hooks/registry.
-- No accounts registered / socket unavailable → no injection; behavior is
+**[AMENDED 2026-07-09]** Before exec, the wrapper reads the `active` pointer
+file and the named token file directly (two `head -n1` reads — no socket
+round-trip, no timeout path, works even when the app socket is busy). The app
+is the **sole writer** of those files (atomic); the wrapper only reads.
+- Files present → `export CLAUDE_CODE_OAUTH_TOKEN`, plus
+  `CMUX_CLAUDE_ACCOUNT=<name>` for attribution in hooks/registry. A
+  pre-existing `CLAUDE_CODE_OAUTH_TOKEN` in the environment is respected and
+  never overwritten.
+- No accounts registered / files absent → no injection; behavior is
   byte-for-byte today's (keychain login). This is the compatibility guarantee.
 
-Security note: the socket already refuses non-descendant processes
-(ancestry gate), so token retrieval is limited to processes inside cmux.
+Security note: token files are `0o600` in the user's own Application Support —
+the same protection the app already uses for its socket-control password.
 
 ### 4.3 Usage poller
 - Polls the endpoint Claude Code's `/usage` uses, per account, ~5 min cadence
