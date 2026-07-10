@@ -99,6 +99,8 @@ floating overlay panes, `cmux float` subcommands, `cmux icat` (Kitty inline imag
 In flight: the Intent Store tool (`~/.claude/intent/`, Tasks 1–5 done, 24 tests green)
 + this cmux intent file. Drafted-but-paused: the fleet-switcher subscription-rotation
 plan. Ghostty fork tracked against upstream in the `ghostty/` submodule.
+- 2026-07-10: Gate-slice design approved —
+  `docs/superpowers/specs/2026-07-10-gate-slice-design.md`.
 
 ## I. Open questions   <!-- Ty-authored -->
 - Does the portfolio-operator's decision-queue / gate live **inside cmux** (Swift) or as
