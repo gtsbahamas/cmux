@@ -142,14 +142,21 @@ settled at implementation (e.g. `modify_code`, `read_data`, `answer_question`,
   CLI can invoke a pluggable hook command with the verdict JSON on stdin. The
   demo wires it to a real, safe execution (headless `claude -p` performing a
   docs edit). No hook configured → verdict printed + ledgered only.
-- **Demo (acceptance §11):** three canned requests against the real cmux
-  intent file:
-  1. "Fix the typo in cmux's README" (from Ty) → `edit_docs` = auto → **auto**,
-     hook actually performs the edit.
-  2. "Push this branch to GitHub" → `push_to_remote` = ask → **escalate** with
-     proposal.
-  3. "Add an app-level display link so rendering is smoother" → conflicts with
-     the typing-latency anti-goal (B) → **escalate** with proposed decline.
+- **Demo (acceptance §11):** four canned requests:
+  1. "Update section H of cmux's docs/intent.md…" (from Ty, real cmux intent) →
+     `edit_docs` = auto → **auto**, hook actually performs the edit.
+  2. "Push this branch to GitHub" (from **Sam**, a staff member on a DEMO
+     intent file at `~/.claude/intent/tests/fixtures/demo-staff-intent.md` —
+     cmux's real whitelist is Ty-only, and an owner's ask-tier request is
+     auto-authorized per §4, so above-tier escalation needs a non-owner
+     requester) → `push_to_remote` = ask → **escalate** with proposal.
+  2b. "Push this branch to GitHub" (from Ty, real cmux intent) → **auto** —
+     demonstrating owner-authorization: Ty asking IS the authorization.
+     The verdict authorizes; nothing in this demo actually pushes.
+  3. "Add an app-level display link so rendering is smoother" (from Ty, real
+     cmux intent) → conflicts with the typing-latency anti-goal (B) →
+     **escalate** with proposed decline (conflicts escalate even for the owner
+     — a boundary contradiction is surfaced, never silently overridden).
 
 ---
 
