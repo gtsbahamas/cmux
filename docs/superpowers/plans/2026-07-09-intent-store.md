@@ -760,7 +760,7 @@ def cmd_meta(args):
         "references": fm.get("references", []) or [],
         "last_derived": fm.get("last_derived"),
         "last_authored": fm.get("last_authored"),
-    }, indent=2))
+    }, indent=2, default=str))   # default=str: YAML parses the ISO stamps into datetime objects
 
 
 def cmd_index_build(args):
