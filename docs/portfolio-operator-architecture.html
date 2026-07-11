@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Portfolio Operator — How It Works</title>
+<style>
+  :root{
+    --ink:#0F1210; --panel:#171C18; --panel2:#1D231E; --line:#2A332C;
+    --text:#E8E6DD; --muted:#9AA396; --faint:#6D766B;
+    --brass:#C9A227; --brass-dim:#8a7220;
+    --auto:#7FB069; --esc:#E3B23C; --rej:#C25E4C;
+    --mono:ui-monospace,"SF Mono",Menlo,monospace;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    background:var(--ink); color:var(--text);
+    font-family:"Avenir Next","Helvetica Neue",sans-serif;
+    font-size:17px; line-height:1.6;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:880px;margin:0 auto;padding:0 32px}
+  h1,h2,.display{font-family:Palatino,"Palatino Linotype",Georgia,serif}
+
+  /* ---------- hero ---------- */
+  header{padding:88px 0 56px;border-bottom:1px solid var(--line)}
+  .eyebrow{
+    font-family:var(--mono);font-size:12px;letter-spacing:.18em;
+    color:var(--brass);text-transform:uppercase;margin-bottom:20px;
+    display:flex;align-items:center;gap:12px;
+  }
+  .live{
+    display:inline-flex;align-items:center;gap:6px;
+    font-size:11px;color:var(--auto);border:1px solid var(--auto);
+    border-radius:999px;padding:2px 10px;letter-spacing:.08em;
+  }
+  .live::before{
+    content:"";width:7px;height:7px;border-radius:50%;background:var(--auto);
+    animation:pulse 2.4s ease-in-out infinite;
+  }
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+  h1{font-size:46px;line-height:1.12;font-weight:400;letter-spacing:-.01em;max-width:15ch}
+  h1 em{font-style:italic;color:var(--brass)}
+  .lede{margin-top:22px;font-size:19px;color:var(--muted);max-width:54ch}
+
+  /* ---------- section scaffolding ---------- */
+  section{padding:64px 0;border-bottom:1px solid var(--line)}
+  h2{font-size:30px;font-weight:400;margin-bottom:10px}
+  .sub{color:var(--muted);max-width:58ch;margin-bottom:40px}
+
+  /* ---------- the journey ---------- */
+  .journey{display:flex;flex-direction:column;align-items:center}
+  .bubble{
+    background:#1F3D2B;border:1px solid #2E5740;border-radius:18px 18px 18px 4px;
+    padding:14px 20px;max-width:420px;font-size:16px;
+    box-shadow:0 4px 24px rgba(0,0,0,.35);
+  }
+  .bubble .who{font-size:12px;color:#79B08C;font-family:var(--mono);margin-bottom:4px}
+  .drop{
+    width:2px;height:56px;
+    background:repeating-linear-gradient(to bottom,var(--faint) 0 6px,transparent 6px 12px);
+    position:relative;
+  }
+  .drop-note{
+    font-size:13px;color:var(--faint);font-family:var(--mono);
+    padding:4px 0 4px 14px;align-self:center;transform:translateX(90px);margin-top:-56px;height:56px;
+    display:flex;align-items:center;
+  }
+  /* the gate band — signature element */
+  .gate{
+    width:100%;border:1px solid var(--brass-dim);border-radius:10px;
+    background:linear-gradient(180deg,#20241C, #191D16);
+    overflow:hidden;
+  }
+  .gate-title{
+    display:flex;align-items:center;justify-content:center;gap:12px;
+    font-family:Palatino,Georgia,serif;font-size:22px;color:var(--brass);
+    padding:18px 24px 6px;letter-spacing:.04em;
+  }
+  .gate-title::before,.gate-title::after{
+    content:"";flex:1;height:1px;background:var(--brass-dim);opacity:.6;
+  }
+  .gate-steps{display:flex;gap:0;padding:16px 24px 22px}
+  .gstep{flex:1;padding:0 20px}
+  .gstep+.gstep{border-left:1px solid var(--line)}
+  .gstep .n{
+    font-family:var(--mono);font-size:12px;letter-spacing:.14em;
+    color:var(--brass);margin-bottom:6px;
+  }
+  .gstep p{font-size:15px;color:var(--muted)}
+  .gstep p strong{color:var(--text);font-weight:600}
+  .floor{
+    border-top:1px solid var(--brass-dim);
+    background:repeating-linear-gradient(-45deg,#241E12 0 14px,#1B1710 14px 28px);
+    padding:12px 24px;font-size:13.5px;text-align:center;color:#D8C68A;
+    font-family:var(--mono);
+  }
+  .floor b{color:#F0DFA0}
+
+  /* verdict lanes */
+  .fork{display:flex;width:100%;gap:18px;margin-top:0}
+  .lane{flex:1;display:flex;flex-direction:column;align-items:center}
+  .lane .drop{height:40px}
+  .verdict{
+    width:100%;border-radius:10px;padding:18px 18px 16px;
+    border:1px solid var(--line);background:var(--panel);
+    border-top:3px solid var(--c);
+  }
+  .verdict .tag{
+    font-family:var(--mono);font-size:12px;letter-spacing:.16em;color:var(--c);
+    text-transform:uppercase;margin-bottom:8px;
+  }
+  .verdict h3{font-size:17px;font-weight:600;margin-bottom:6px}
+  .verdict p{font-size:14.5px;color:var(--muted)}
+  .verdict .ex{
+    margin-top:12px;padding:10px 12px;border-left:2px solid var(--c);
+    background:var(--panel2);font-size:13.5px;color:var(--text);
+    border-radius:0 6px 6px 0;font-style:italic;
+  }
+  .verdict .ex span{display:block;font-style:normal;color:var(--faint);font-size:12px;margin-top:4px;font-family:var(--mono)}
+  .ledger{
+    margin-top:44px;width:100%;border:1px dashed var(--line);border-radius:10px;
+    padding:16px 24px;display:flex;gap:16px;align-items:center;background:#14181500;
+  }
+  .ledger .ic{font-size:22px}
+  .ledger p{font-size:14.5px;color:var(--muted)}
+  .ledger p b{color:var(--text)}
+
+  /* ---------- geography ---------- */
+  .geo{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  .place{
+    border:1px solid var(--line);border-radius:10px;background:var(--panel);
+    padding:22px 22px 18px;
+  }
+  .place .where{
+    font-family:var(--mono);font-size:11.5px;letter-spacing:.14em;text-transform:uppercase;
+    color:var(--faint);margin-bottom:6px;
+  }
+  .place h3{font-size:19px;font-weight:600;margin-bottom:4px}
+  .place .role{font-size:14px;color:var(--brass);font-style:italic;font-family:Palatino,Georgia,serif;margin-bottom:12px}
+  .place ul{list-style:none}
+  .place li{
+    font-size:14.5px;color:var(--muted);padding:7px 0;border-top:1px solid var(--line);
+  }
+  .place li b{color:var(--text);font-weight:600}
+  .place li code{font-family:var(--mono);font-size:12.5px;color:var(--faint)}
+  .offnote{
+    margin-top:20px;padding:14px 18px;border-radius:8px;background:var(--panel2);
+    border:1px solid var(--line);font-size:15px;color:var(--muted);
+  }
+  .offnote b{color:var(--auto)}
+
+  /* ---------- safety ---------- */
+  .safe{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  .scard{border:1px solid var(--line);border-radius:10px;padding:20px 22px;background:var(--panel)}
+  .scard h3{font-size:16.5px;font-weight:600;margin-bottom:6px;display:flex;gap:10px;align-items:baseline}
+  .scard h3 .k{font-family:var(--mono);font-size:11px;color:var(--brass);letter-spacing:.12em}
+  .scard p{font-size:14.5px;color:var(--muted)}
+  .scard p code{font-family:var(--mono);font-size:13px;color:var(--text)}
+
+  /* ---------- slices ---------- */
+  .slices{list-style:none;counter-reset:slice}
+  .slices li{
+    display:flex;gap:22px;padding:20px 4px;border-top:1px solid var(--line);align-items:baseline;
+  }
+  .slices .num{
+    font-family:Palatino,Georgia,serif;font-size:26px;color:var(--faint);min-width:34px;
+  }
+  .slices .body{flex:1}
+  .slices h3{font-size:18px;font-weight:600;display:inline}
+  .slices p{font-size:14.5px;color:var(--muted);margin-top:3px}
+  .badge{
+    font-family:var(--mono);font-size:11px;letter-spacing:.12em;border-radius:999px;
+    padding:3px 12px;white-space:nowrap;
+  }
+  .b-done{color:var(--auto);border:1px solid var(--auto)}
+  .b-live{color:var(--ink);background:var(--brass);border:1px solid var(--brass)}
+  .b-next{color:var(--faint);border:1px solid var(--line)}
+
+  footer{padding:40px 0 80px;color:var(--faint);font-size:13.5px;font-family:var(--mono)}
+  footer .facts{display:flex;flex-wrap:wrap;gap:10px 28px;margin-top:8px}
+
+  @media (max-width:720px){
+    h1{font-size:34px}
+    .gate-steps{flex-direction:column;gap:14px}
+    .gstep+.gstep{border-left:none;border-top:1px solid var(--line);padding-top:14px}
+    .fork{flex-direction:column}
+    .geo,.safe{grid-template-columns:1fr}
+    .drop-note{transform:none;align-self:flex-start;margin-top:-56px;padding-left:20px}
+  }
+  @media (prefers-reduced-motion: reduce){
+    .live::before{animation:none}
+    html{scroll-behavior:auto}
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <div class="eyebrow">GTS · Portfolio Operator <span class="live">LIVE IN PRODUCTION</span></div>
+    <h1>The boss's intent, <em>running as software.</em></h1>
+    <p class="lede">You wrote down what each business is trying to do, who you trust, and what
+    needs your yes. Now a judge in the cloud reads every staff request against that rulebook —
+    and only interrupts you for real decisions.</p>
+  </div>
+</header>
+
+<section>
+  <div class="wrap">
+    <h2>One request's journey</h2>
+    <p class="sub">Follow a single WhatsApp message from a staff member's phone all the way to a verdict.
+    This exact pipeline is live inside IslandBiz today.</p>
+
+    <div class="journey">
+      <div class="bubble">
+        <div class="who">WhatsApp · Sam (staff, trusted)</div>
+        "the invoice screen shows the wrong date"
+      </div>
+
+      <div class="drop"></div>
+      <div class="drop-note">every ~5 min, the cloud picks up new messages</div>
+
+      <div class="gate">
+        <div class="gate-title">🚪 The Gate</div>
+        <div class="gate-steps">
+          <div class="gstep">
+            <div class="n">STEP 1 · AI DESCRIBES</div>
+            <p>Claude reads the message and answers only: <strong>what is being asked,
+            and does it fit the written intent?</strong> It never picks the verdict.</p>
+          </div>
+          <div class="gstep">
+            <div class="n">STEP 2 · CODE DECIDES</div>
+            <p>Plain, deterministic code checks the requester's trust level and the action's
+            authority tier in the rulebook — <strong>then makes the ruling.</strong></p>
+          </div>
+        </div>
+        <div class="floor">
+          THE FLOOR — never automatic, no matter what: <b>message customers · deploy production · move money · touch customer data</b>
+        </div>
+      </div>
+
+      <div class="fork">
+        <div class="lane" style="--c:var(--auto)">
+          <div class="drop"></div>
+          <div class="verdict">
+            <div class="tag">auto</div>
+            <h3>Just gets done</h3>
+            <p>Fits the intent, trusted requester, pre-approved action. Work is dispatched;
+            you get a receipt on Telegram — a heads-up, not a question.</p>
+            <div class="ex">"invoice screen shows the wrong date"
+              <span>→ dispatched · 🚪 FYI ping · ledger: auto</span>
+            </div>
+          </div>
+        </div>
+        <div class="lane" style="--c:var(--esc)">
+          <div class="drop"></div>
+          <div class="verdict">
+            <div class="tag">escalate</div>
+            <h3>Comes to you</h3>
+            <p>Vague, or above the authority you granted. You get the classic approval card,
+            now with the Gate's reasoning attached. Nothing moves without your tap.</p>
+            <div class="ex">"change delivery prices and put it live today"
+              <span>→ approval card · 🚪 Gate: escalate · ledger: escalate</span>
+            </div>
+          </div>
+        </div>
+        <div class="lane" style="--c:var(--rej)">
+          <div class="drop"></div>
+          <div class="verdict">
+            <div class="tag">reject</div>
+            <h3>Politely declined</h3>
+            <p>Conflicts with the written intent, or comes from a requester who isn't on the
+            project's whitelist — a known sender whose name simply isn't cleared. (Unknown phone
+            numbers never reach this lane at all: <code>cue_whatsapp_sources</code> filters those
+            out at the transport layer, before the Gate ever sees them.) Recorded with a reason —
+            visible in the audit, never silently dropped.</p>
+            <div class="ex">request from a known contact not yet added to the whitelist
+              <span>→ no action · ledger: reject + reason</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="ledger">
+        <div class="ic">📒</div>
+        <p><b>Every verdict is written down.</b> The decision ledger records who asked, what they asked,
+        the ruling, and the reasoning — so you can audit it, grade it, and make the rulebook sharper over time.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>Where it all runs</h2>
+    <p class="sub">There is no single "intent app." Four places each hold one piece — and none of the
+    live judging happens on your Mac.</p>
+
+    <div class="geo">
+      <div class="place">
+        <div class="where">Vercel · cloud</div>
+        <h3>The Judge</h3>
+        <div class="role">the working courtroom</div>
+        <ul>
+          <li><b>The Gate code</b> — describe, then decide</li>
+          <li><b>The rulebook copy</b> — <code>docs/intent.md</code>, shipped inside IslandBiz</li>
+          <li><b>The cron</b> — wakes every few minutes to process new requests</li>
+          <li><b>Kill switch</b> — <code>CUE_INTENT_GATE=off</code> reverts to ask-for-everything</li>
+        </ul>
+      </div>
+      <div class="place">
+        <div class="where">Supabase · cloud</div>
+        <h3>The Ledger</h3>
+        <div class="role">the permanent record</div>
+        <ul>
+          <li><b>Decision log</b> — <code>cue_gate_decisions</code>, one row per verdict</li>
+          <li><b>Action queue</b> — dispatched work, marked <code>intent_gated</code></li>
+          <li><b>Locked down</b> — only the app can write; staff and browsers cannot</li>
+        </ul>
+      </div>
+      <div class="place">
+        <div class="where">Your MacBook</div>
+        <h3>The Drafting Office</h3>
+        <div class="role">where rulebooks are written</div>
+        <ul>
+          <li><b>Master intent files</b> — <code>~/.claude/intent/</code>, one per project</li>
+          <li><b>Authoring CLI</b> — read, edit, and publish rulebooks</li>
+          <li><b>Nothing live runs here</b> — close the lid, the Gate keeps judging</li>
+        </ul>
+      </div>
+      <div class="place">
+        <div class="where">Phones</div>
+        <h3>The Channels</h3>
+        <div class="role">how people reach it</div>
+        <ul>
+          <li><b>Staff → WhatsApp</b> — the chat they already use, nothing new to learn</li>
+          <li><b>You → Telegram</b> — receipts for auto, approval cards for escalate</li>
+          <li><b>Feedback Hub</b> — dispatched work lands as trackable submissions</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="offnote"><b>The point:</b> you can be on the golf course with your Mac shut.
+    Routine requests get handled and logged; only genuine judgment calls buzz your phone.</div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>Why it can't go rogue</h2>
+    <p class="sub">Four deliberate design choices keep the judgment honest.</p>
+    <div class="safe">
+      <div class="scard">
+        <h3><span class="k">01</span> The AI never presses the button</h3>
+        <p>The model only describes the request. The auto-vs-escalate ruling is made by plain code
+        checking your pre-set tiers. A persuasive message can't talk its way past a lookup table.</p>
+      </div>
+      <div class="scard">
+        <h3><span class="k">02</span> The floor is absolute</h3>
+        <p>Messaging customers, deploying production, moving money, touching customer data —
+        hard-coded to always require you. No rulebook edit, no clever request can lower the floor
+        (the owner asking is the exception — the floor means <em>never without Ty</em>).</p>
+      </div>
+      <div class="scard">
+        <h3><span class="k">03</span> It fails toward asking</h3>
+        <p>Judge unreachable? Message confusing? Anything uncertain becomes an approval card —
+        yesterday's behavior. The failure mode is a question to you, never a silent action.</p>
+      </div>
+      <div class="scard">
+        <h3><span class="k">04</span> Everything is auditable</h3>
+        <p>The ledger keeps every verdict with its reasoning. You grade the calls it made;
+        the graded record is how the next version earns more reach — or gets reined in.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>The five slices</h2>
+    <p class="sub">The full machine is one loop: request → judge → act → confirm → learn.
+    It's being built a slice at a time, each proven before the next gets reach.</p>
+    <ul class="slices">
+      <li>
+        <span class="num">I</span>
+        <div class="body"><h3>Intent Store</h3>
+        <p>The rulebooks. Written intent per project — goals, trusted people, authority tiers. Three projects carry one today.</p></div>
+        <span class="badge b-done">DONE</span>
+      </li>
+      <li>
+        <span class="num">II</span>
+        <div class="body"><h3>The Gate</h3>
+        <p>The judge you just read about. Deployed to IslandBiz production tonight; live auto + escalate tests pending real staff traffic.</p></div>
+        <span class="badge b-live">LIVE TONIGHT</span>
+      </li>
+      <li>
+        <span class="num">III</span>
+        <div class="body"><h3>Channels</h3>
+        <p>Reach you wherever you are — Telegram today; WhatsApp, SMS, voice next — so an escalation finds you, not your desk.</p></div>
+        <span class="badge b-next">NEXT</span>
+      </li>
+      <li>
+        <span class="num">IV</span>
+        <div class="body"><h3>Executor</h3>
+        <p>The hands. Approved work drives a real Claude Code session via cmux to actually do the job. The core trick is already proven.</p></div>
+        <span class="badge b-next">PLANNED</span>
+      </li>
+      <li>
+        <span class="num">V</span>
+        <div class="body"><h3>Synopsis &amp; Grade</h3>
+        <p>The learning loop. You grade a short synopsis of each decision; grades feed back into sharper rulebooks and earned autonomy.</p></div>
+        <span class="badge b-next">PLANNED</span>
+      </li>
+    </ul>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    AS OF 2026-07-11
+    <div class="facts">
+      <span>deploy accc7887 → islandflow.ai</span>
+      <span>333 tests green (268 TS + 65 Py)</span>
+      <span>ledger live: cue_gate_decisions</span>
+      <span>gate armed · kill switch ready</span>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>
