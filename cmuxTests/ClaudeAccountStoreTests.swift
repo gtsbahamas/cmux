@@ -62,4 +62,19 @@ final class ClaudeAccountStoreTests: XCTestCase {
         let store2 = ClaudeAccountStore(directoryURL: dir)
         XCTAssertEqual(store2.accounts(), store.accounts())
     }
+
+    /// Forces the disk write inside `add` to fail (read-only store directory)
+    /// and asserts the in-memory cache is never mutated ahead of what's on
+    /// disk: `add` throws AND `accounts()` still reports empty. Regression
+    /// test for the write-then-mutate ordering fix in `add`/`remove`/`reorder`.
+    func testAddFailureLeavesCacheConsistentWithDisk() throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        }
+        XCTAssertThrowsError(try store.add(name: "a", token: "t"))
+        XCTAssertTrue(store.accounts().isEmpty)
+        XCTAssertNil(store.activeAccountName())
+    }
 }

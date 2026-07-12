@@ -179,9 +179,14 @@ final class ClaudeAccountStore {
                 invalid: false,
                 lastUsage: nil
             )
-            cachedAccounts.append(account)
+            // Compute the intended new state locally and perform the fallible
+            // disk writes BEFORE touching `cachedAccounts`, so a thrown error
+            // (token write or registry persist) leaves the in-memory cache
+            // exactly as it was — never ahead of what's actually on disk.
+            let newAccounts = cachedAccounts + [account]
             try writeToken(token, for: name)
-            try persistRegistry()
+            try persistRegistry(newAccounts)
+            cachedAccounts = newAccounts
             if cachedActiveName == nil {
                 try setActiveLocked(name)
             }
@@ -193,9 +198,13 @@ final class ClaudeAccountStore {
             guard let index = cachedAccounts.firstIndex(where: { $0.name == name }) else {
                 throw StoreError.unknownAccount(name)
             }
-            cachedAccounts.remove(at: index)
+            // Same discipline as `add`: compute the new state locally, do the
+            // fallible writes first, only mutate `cachedAccounts` on success.
+            var newAccounts = cachedAccounts
+            newAccounts.remove(at: index)
             try deleteToken(for: name)
-            try persistRegistry()
+            try persistRegistry(newAccounts)
+            cachedAccounts = newAccounts
             if cachedActiveName == name {
                 if let next = cachedAccounts.sorted(by: { $0.order < $1.order }).first?.name {
                     try setActiveLocked(next)
@@ -212,12 +221,17 @@ final class ClaudeAccountStore {
             guard Set(names) == currentNames, names.count == currentNames.count else {
                 throw StoreError.invalidReorder
             }
+            // Compute reordered state locally; persist before committing to
+            // the cache so a failed write never leaves `cachedAccounts`
+            // reporting an order that isn't on disk.
+            var newAccounts = cachedAccounts
             for (index, name) in names.enumerated() {
-                if let i = cachedAccounts.firstIndex(where: { $0.name == name }) {
-                    cachedAccounts[i].order = index
+                if let i = newAccounts.firstIndex(where: { $0.name == name }) {
+                    newAccounts[i].order = index
                 }
             }
-            try persistRegistry()
+            try persistRegistry(newAccounts)
+            cachedAccounts = newAccounts
         }
     }
 
@@ -238,7 +252,13 @@ final class ClaudeAccountStore {
         queue.sync {
             guard let index = cachedAccounts.firstIndex(where: { $0.name == name }) else { return }
             cachedAccounts[index].dryUntil[scope] = until
-            try? persistRegistry()
+            do {
+                try persistRegistry()
+            } catch {
+                #if DEBUG
+                NSLog("ClaudeAccountStore.markDry: persistRegistry failed for \"%@\": %@", name, String(describing: error))
+                #endif
+            }
         }
     }
 
@@ -246,7 +266,13 @@ final class ClaudeAccountStore {
         queue.sync {
             guard let index = cachedAccounts.firstIndex(where: { $0.name == name }) else { return }
             cachedAccounts[index].dryUntil.removeValue(forKey: scope)
-            try? persistRegistry()
+            do {
+                try persistRegistry()
+            } catch {
+                #if DEBUG
+                NSLog("ClaudeAccountStore.clearDry: persistRegistry failed for \"%@\": %@", name, String(describing: error))
+                #endif
+            }
         }
     }
 
@@ -254,7 +280,13 @@ final class ClaudeAccountStore {
         queue.sync {
             guard let index = cachedAccounts.firstIndex(where: { $0.name == name }) else { return }
             cachedAccounts[index].invalid = true
-            try? persistRegistry()
+            do {
+                try persistRegistry()
+            } catch {
+                #if DEBUG
+                NSLog("ClaudeAccountStore.markInvalid: persistRegistry failed for \"%@\": %@", name, String(describing: error))
+                #endif
+            }
         }
     }
 
@@ -262,7 +294,13 @@ final class ClaudeAccountStore {
         queue.sync {
             guard let index = cachedAccounts.firstIndex(where: { $0.name == name }) else { return }
             cachedAccounts[index].lastUsage = usage
-            try? persistRegistry()
+            do {
+                try persistRegistry()
+            } catch {
+                #if DEBUG
+                NSLog("ClaudeAccountStore.updateUsage: persistRegistry failed for \"%@\": %@", name, String(describing: error))
+                #endif
+            }
         }
     }
 
@@ -326,10 +364,18 @@ final class ClaudeAccountStore {
 
     // MARK: - Registry (must be called from inside `queue.sync`)
 
-    private func persistRegistry() throws {
+    /// Encodes and atomically writes `registry.json`.
+    ///
+    /// Pass an explicit `accounts` array to persist a *candidate* new state
+    /// without first mutating `cachedAccounts` (see `add`/`remove`/`reorder`,
+    /// which write-then-commit so a thrown error never leaves the in-memory
+    /// cache ahead of what's actually on disk). Omit it to persist the
+    /// current `cachedAccounts` (used by the non-throwing mutators, which
+    /// mutate the cache first since they have no failure path to roll back).
+    private func persistRegistry(_ accounts: [ClaudeAccount]? = nil) throws {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .deferredToDate
-        let sorted = cachedAccounts.sorted { $0.order < $1.order }
+        let sorted = (accounts ?? cachedAccounts).sorted { $0.order < $1.order }
         let data = try encoder.encode(sorted)
         try atomicWrite(data, to: registryFileURL)
     }
