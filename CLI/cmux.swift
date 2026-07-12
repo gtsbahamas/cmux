@@ -8148,35 +8148,14 @@ struct CMUXCLI {
     /// `internal`, not `private`) so tests can assert on the framing/chunking
     /// without going through stdout. `cols`/`rows`, when > 0, scale the image to
     /// a terminal cell grid (Kitty `c=`/`r=`).
+    ///
+    /// The actual byte-building logic lives in `KittyGraphics.sequence` (see
+    /// `Sources/KittyGraphics.swift`), which is compiled into both the app
+    /// target and this CLI target so `cmuxTests` can reach it via
+    /// `@testable import cmux` without depending on this CLI-only target.
+    /// This delegate keeps every existing `cmux icat` call site unchanged.
     static func kittyGraphicsSequence(png: Data, cols: Int?, rows: Int?) -> Data {
-        let payload = Array(png.base64EncodedString().utf8)
-
-        // First-chunk control data: transmit-and-display (a=T), PNG (f=100),
-        // optional cell-grid scaling (c=cols, r=rows).
-        var control = "a=T,f=100"
-        if let cols = cols, cols > 0 { control += ",c=\(cols)" }
-        if let rows = rows, rows > 0 { control += ",r=\(rows)" }
-
-        // The Kitty protocol requires the base64 payload be split into chunks of
-        // at most 4096 bytes, each wrapped in an APC (ESC _G ... ESC \) with m=1
-        // on every chunk but the last (m=0). Control data goes on the first chunk only.
-        let chunkSize = 4096
-        var out = Data()
-        var offset = 0
-        var first = true
-        repeat {
-            let end = min(offset + chunkSize, payload.count)
-            let isLast = end >= payload.count
-            let header = first ? "\u{1B}_G\(control),m=\(isLast ? 0 : 1);"
-                               : "\u{1B}_Gm=\(isLast ? 0 : 1);"
-            out.append(Data(header.utf8))
-            out.append(contentsOf: payload[offset..<end])
-            out.append(Data("\u{1B}\\".utf8))
-            offset = end
-            first = false
-            if isLast { break }
-        } while offset < payload.count
-        return out
+        KittyGraphics.sequence(png: png, cols: cols, rows: rows)
     }
 
     /// Load an image and return PNG-encoded bytes. PNG input is returned as-is;
