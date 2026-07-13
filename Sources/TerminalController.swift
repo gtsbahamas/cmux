@@ -14877,6 +14877,7 @@ class TerminalController {
                 // Still update PID tracking even if the status display hasn't changed.
                 if let pidValue {
                     tab.agentPIDs[key] = pidValue
+                    self.updateAgentPowerAssertion()
                 }
                 return
             }
@@ -14892,6 +14893,7 @@ class TerminalController {
             )
             if let pidValue {
                 tab.agentPIDs[key] = pidValue
+                self.updateAgentPowerAssertion()
             }
         }
         return "OK"
@@ -14913,6 +14915,7 @@ class TerminalController {
                 result = "OK (key not found)"
             }
             tab.agentPIDs.removeValue(forKey: key)
+            updateAgentPowerAssertion()
         }
         return result
     }
