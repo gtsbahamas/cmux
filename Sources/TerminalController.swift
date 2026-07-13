@@ -14973,10 +14973,13 @@ class TerminalController {
         return "OK"
     }
 
-    /// Reconciles the idle-sleep power assertion against whether any tab in the
-    /// active window currently has a live agent PID registered. Must run on main.
+    /// Reconciles the idle-sleep power assertion against whether ANY window's
+    /// tabs currently have a live agent PID registered. The assertion is a single
+    /// app-wide resource, so liveness is computed app-globally (not from this
+    /// window's `tabManager` alone) — otherwise an agent-less window would tear
+    /// down an assertion another window's rotation depends on. Must run on main.
     private func updateAgentPowerAssertion() {
-        let hasLiveAgents = tabManager?.tabs.contains { !$0.agentPIDs.isEmpty } ?? false
+        let hasLiveAgents = AppDelegate.shared?.anyWindowHasLiveAgent() ?? false
         AgentPowerAssertion.shared.update(hasLiveAgents: hasLiveAgents)
     }
 

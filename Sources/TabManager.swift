@@ -1295,7 +1295,10 @@ class TabManager: ObservableObject {
                 AppDelegate.shared?.notificationStore?.clearNotifications(forTabId: tab.id)
             }
         }
-        AgentPowerAssertion.shared.update(hasLiveAgents: tabs.contains { !$0.agentPIDs.isEmpty })
+        // Liveness is app-global: this per-window sweep reconciles the single
+        // app-wide assertion against ALL windows, so an agent-less window's tick
+        // can't end an assertion another window's rotation still needs.
+        AgentPowerAssertion.shared.update(hasLiveAgents: AppDelegate.shared?.anyWindowHasLiveAgent() ?? false)
     }
 
     private func gitProbeDirectory(for workspace: Workspace, panelId: UUID) -> String? {
