@@ -2008,6 +2008,9 @@ class TerminalController {
 
         case "screenshot":
             return captureScreenshot(args)
+
+        case "debug_simulate_limit":
+            return debugSimulateLimit(args)
 #endif
 
         case "help":
@@ -15026,6 +15029,41 @@ class TerminalController {
         }
         return "OK"
     }
+
+#if DEBUG
+    /// DEBUG-only: synthesize a `LimitMatch` and drive the fleet-switcher's
+    /// rotation orchestrator directly, bypassing screen-text pattern matching,
+    /// so the full rotation path (kill → resume → nudge → notify) can be
+    /// exercised live without burning real Claude quota (spec §7).
+    ///
+    /// Usage: debug_simulate_limit [--tab=<id>] [--scope=session|week|model:opus]
+    /// Requires the target workspace to already have an `agentSession` set
+    /// (i.e. a real `claude` process running, reported via the claude-hook) —
+    /// same precondition as `TabManager.onLimitDetected` in production.
+    private func debugSimulateLimit(_ args: String) -> String {
+        let parsed = parseOptions(args)
+        let scopeArg = parsed.options["scope"] ?? "session"
+        guard let scope = LimitScope(key: scopeArg) else {
+            return "ERROR: Invalid --scope '\(scopeArg)' — expected session|week|model:<name>"
+        }
+        let tabResolution = resolveTabIdForSidebarMutation(reportArgs: args, options: parsed.options)
+        guard let targetTabId = tabResolution.tabId else {
+            return tabResolution.error ?? "ERROR: No tab selected"
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let tab = self.tabForSidebarMutation(id: targetTabId) else { return }
+            let match = LimitMatch(scope: scope, resetsAt: nil)
+            // Mirrors `TabManager.onLimitDetected`'s model derivation: only a
+            // `.model(name)` scope carries a specific model; session/week
+            // limits apply account-wide, so `model` is empty.
+            let model: String
+            if case let .model(name) = scope { model = name } else { model = "" }
+            dlog("debug.simulate_limit scope=\(scope.key) tab=\(tab.id)")
+            tab.owningTabManager?.claudeRotationOrchestrator.handleLimitHit(workspace: tab, match: match, model: model)
+        }
+        return "OK"
+    }
+#endif
 
     /// Set the sidebar agent badge.
     /// Usage: set_agent_state <idle|thinking|awaiting-input|done|errored|limit-hit|clear> [--tab=<id>]
