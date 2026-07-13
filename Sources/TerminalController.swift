@@ -11457,7 +11457,7 @@ class TerminalController {
           set_app_focus <active|inactive|clear> - Override app focus state
           simulate_app_active             - Trigger app active handler
           set_status <key> <value> [--icon=X] [--color=#hex] [--url=X] [--priority=N] [--format=plain|markdown] [--tab=X] - Set a status entry
-          set_agent_state <idle|thinking|awaiting-input|done|errored|clear> [--tab=X] - Set the sidebar agent badge
+          set_agent_state <idle|thinking|awaiting-input|done|errored|limit-hit|clear> [--tab=X] - Set the sidebar agent badge
           get_agent_state [--tab=X]        - Read the sidebar agent badge
           report_meta <key> <value> [--icon=X] [--color=#hex] [--url=X] [--priority=N] [--format=plain|markdown] [--tab=X] - Set sidebar metadata entry
           report_meta_block <key> [--priority=N] [--tab=X] -- <markdown> - Set freeform sidebar markdown block
@@ -14970,7 +14970,7 @@ class TerminalController {
     }
 
     /// Set the sidebar agent badge.
-    /// Usage: set_agent_state <idle|thinking|awaiting-input|done|errored|clear> [--tab=<id>]
+    /// Usage: set_agent_state <idle|thinking|awaiting-input|done|errored|limit-hit|clear> [--tab=<id>]
     private func setAgentState(_ args: String) -> String {
         let parsed = parseOptions(args)
         let usage = "ERROR: Usage: set_agent_state <"

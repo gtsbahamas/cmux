@@ -121,6 +121,7 @@ enum AgentActivityState: String, CaseIterable, Sendable {
     case awaitingInput = "awaiting-input"
     case done
     case errored
+    case limitHit = "limit-hit"
 }
 
 struct SidebarStatusEntry: Equatable {

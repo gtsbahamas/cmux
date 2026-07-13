@@ -11239,6 +11239,7 @@ private struct TabItemView: View, Equatable {
         case .awaitingInput: return Color.blue
         case .done: return Color.green
         case .errored: return Color.red
+        case .limitHit: return Color(red: 0.9, green: 0.3, blue: 0.1)
         }
     }
 
