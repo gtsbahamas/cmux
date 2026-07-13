@@ -353,6 +353,7 @@ extension Workspace {
         // restarts because the processes that set them are gone.
         statusEntries.removeAll()
         agentPIDs.removeAll()
+        agentSession = nil
         logEntries = snapshot.logEntries.map { entry in
             SidebarLogEntry(
                 message: entry.message,
@@ -5487,6 +5488,16 @@ struct ClosedBrowserPanelRestoreSnapshot {
     let fallbackAnchorPaneId: UUID?
 }
 
+/// Attribution for an agent session (e.g. a running `claude` process) reported by the
+/// claude-hook, keyed to the workspace it was launched in. Used by the rotation
+/// orchestrator to `claude --resume <sessionId>` on the correct pane.
+struct AgentSessionInfo: Equatable {
+    var sessionId: String
+    var surfaceId: String?
+    var cwd: String?
+    var account: String?
+}
+
 /// Workspace represents a sidebar tab.
 /// Each workspace contains one BonsplitController that manages split panes and nested surfaces.
 @MainActor
@@ -5630,6 +5641,11 @@ final class Workspace: Identifiable, ObservableObject {
     /// PIDs associated with agent status entries (e.g. claude_code), keyed by status key.
     /// Used for stale-session detection: if the PID is dead, the status entry is cleared.
     var agentPIDs: [String: pid_t] = [:]
+    /// Attribution for the agent session currently running in this workspace (id, surface,
+    /// cwd, account), reported by the claude-hook on session start/end. Consumed by the
+    /// rotation orchestrator to `claude --resume <session-id>` on the correct pane.
+    /// Plain var (not @Published) — no UI reads this.
+    var agentSession: AgentSessionInfo?
     private var restoredTerminalScrollbackByPanelId: [UUID: String] = [:]
 
     private func sidebarObservationSignal<Value: Equatable>(
@@ -6638,6 +6654,7 @@ final class Workspace: Identifiable, ObservableObject {
     func resetSidebarContext(reason: String = "unspecified") {
         statusEntries.removeAll()
         agentPIDs.removeAll()
+        agentSession = nil
         logEntries.removeAll()
         progress = nil
         gitBranch = nil

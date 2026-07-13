@@ -11713,6 +11713,22 @@ struct CMUXCLI {
                     client: client
                 )
             }
+            // Record session attribution (id/surface/cwd/account) so the rotation
+            // orchestrator can later `claude --resume <sessionId>` on this pane.
+            if let sessionId = parsedInput.sessionId {
+                var sessionCommand = "set_agent_session \(sessionId) --tab=\(workspaceId)"
+                if !surfaceId.isEmpty {
+                    sessionCommand += " --surface=\"\(surfaceId)\""
+                }
+                if let cwd = parsedInput.cwd?.trimmingCharacters(in: .whitespacesAndNewlines), !cwd.isEmpty {
+                    sessionCommand += " --cwd=\"\(cwd)\""
+                }
+                if let account = ProcessInfo.processInfo.environment["CMUX_CLAUDE_ACCOUNT"]?
+                    .trimmingCharacters(in: .whitespacesAndNewlines), !account.isEmpty {
+                    sessionCommand += " --account=\"\(account)\""
+                }
+                _ = try? sendV1Command(sessionCommand, client: client)
+            }
             print("OK")
 
         case "stop", "idle":
@@ -11871,6 +11887,7 @@ struct CMUXCLI {
                 let workspaceId = consumedSession.workspaceId
                 _ = try? clearClaudeStatus(client: client, workspaceId: workspaceId)
                 _ = try? sendV1Command("clear_agent_pid claude_code --tab=\(workspaceId)", client: client)
+                _ = try? sendV1Command("clear_agent_session --tab=\(workspaceId)", client: client)
                 _ = try? sendV1Command("clear_notifications --tab=\(workspaceId)", client: client)
             }
             print("OK")

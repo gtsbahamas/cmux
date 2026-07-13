@@ -1809,6 +1809,12 @@ class TerminalController {
         case "clear_agent_pid":
             return clearAgentPID(args)
 
+        case "set_agent_session":
+            return setAgentSession(args)
+
+        case "clear_agent_session":
+            return clearAgentSession(args)
+
         case "set_agent_state":
             return setAgentState(args)
 
@@ -14912,6 +14918,53 @@ class TerminalController {
             if tab.agentPIDs.isEmpty, tab.agentState != nil, tab.agentState != .errored {
                 tab.agentState = .done
             }
+        }
+        return "OK"
+    }
+
+    /// Register agent session attribution (session id, surface, cwd, account) reported by the
+    /// claude-hook so the rotation orchestrator can later `claude --resume <sessionId>` on the
+    /// correct pane. Usage: set_agent_session <sessionId> --tab=<id> [--surface=<id>] [--cwd=<path>] [--account=<name>]
+    private func setAgentSession(_ args: String) -> String {
+        let parsed = parseOptions(args)
+        guard let sessionId = parsed.positional.first, !sessionId.isEmpty else {
+            return "ERROR: Usage: set_agent_session <sessionId> --tab=<id> [--surface=<id>] [--cwd=<path>] [--account=<name>]"
+        }
+        let surfaceId = parsed.options["surface"]
+        let cwd = parsed.options["cwd"]
+        let account = parsed.options["account"]
+        let tabResolution = resolveTabIdForSidebarMutation(reportArgs: args, options: parsed.options)
+        guard let targetTabId = tabResolution.tabId else {
+            return tabResolution.error ?? "ERROR: No tab selected"
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let tab = self.tabForSidebarMutation(id: targetTabId) else { return }
+            tab.agentSession = AgentSessionInfo(
+                sessionId: sessionId,
+                surfaceId: surfaceId,
+                cwd: cwd,
+                account: account
+            )
+#if DEBUG
+            dlog("agent.session.set sid=\(sessionId) surface=\(surfaceId ?? "-") account=\(account ?? "-")")
+#endif
+        }
+        return "OK"
+    }
+
+    /// Unregister agent session attribution. Usage: clear_agent_session --tab=<id>
+    private func clearAgentSession(_ args: String) -> String {
+        let parsed = parseOptions(args)
+        let tabResolution = resolveTabIdForSidebarMutation(reportArgs: args, options: parsed.options)
+        guard let targetTabId = tabResolution.tabId else {
+            return tabResolution.error ?? "ERROR: No tab selected"
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let tab = self.tabForSidebarMutation(id: targetTabId) else { return }
+            tab.agentSession = nil
+#if DEBUG
+            dlog("agent.session.clear")
+#endif
         }
         return "OK"
     }
