@@ -5919,8 +5919,26 @@ class TerminalController {
         return result
     }
 
-    private func readTerminalTextBase64(terminalPanel: TerminalPanel, includeScrollback: Bool = false, lineLimit: Int? = nil) -> String {
-        guard let surface = terminalPanel.surface.surface else { return "ERROR: Terminal surface not found" }
+    /// Wraps the "ERROR: ..." messages `extractTerminalText` reports on failure.
+    /// `Result`'s `Failure` generic requires `Error` conformance, hence this thin
+    /// wrapper rather than returning `Result<String, String>` directly.
+    private struct TerminalTextExtractionFailure: Error {
+        let message: String
+    }
+
+    /// Shared terminal text extraction used by both the base64 socket-response
+    /// builder below and the plain-text convenience (`readTerminalText`) consumed
+    /// by the fleet-switcher screen watcher. Kept as the single source of truth
+    /// for the ghostty surface read + scrollback-candidate selection + line-limit
+    /// tailing so the two callers never drift.
+    private func extractTerminalText(
+        terminalPanel: TerminalPanel,
+        includeScrollback: Bool,
+        lineLimit: Int?
+    ) -> Result<String, TerminalTextExtractionFailure> {
+        guard let surface = terminalPanel.surface.surface else {
+            return .failure(TerminalTextExtractionFailure(message: "ERROR: Terminal surface not found"))
+        }
 
         func readSelectionText(pointTag: ghostty_point_tag_e) -> String? {
             let topLeft = ghostty_point_s(
@@ -5994,11 +6012,11 @@ class TerminalController {
             }) {
                 output = best
             } else {
-                return "ERROR: Failed to read terminal text"
+                return .failure(TerminalTextExtractionFailure(message: "ERROR: Failed to read terminal text"))
             }
         } else {
             guard let viewport = readSelectionText(pointTag: GHOSTTY_POINT_VIEWPORT) else {
-                return "ERROR: Failed to read terminal text"
+                return .failure(TerminalTextExtractionFailure(message: "ERROR: Failed to read terminal text"))
             }
             output = viewport
         }
@@ -6007,8 +6025,33 @@ class TerminalController {
             output = tailTerminalLines(output, maxLines: lineLimit)
         }
 
-        let base64 = output.data(using: .utf8)?.base64EncodedString() ?? ""
-        return "OK \(base64)"
+        return .success(output)
+    }
+
+    private func readTerminalTextBase64(terminalPanel: TerminalPanel, includeScrollback: Bool = false, lineLimit: Int? = nil) -> String {
+        switch extractTerminalText(terminalPanel: terminalPanel, includeScrollback: includeScrollback, lineLimit: lineLimit) {
+        case .success(let output):
+            let base64 = output.data(using: .utf8)?.base64EncodedString() ?? ""
+            return "OK \(base64)"
+        case .failure(let failure):
+            return failure.message
+        }
+    }
+
+    /// Plain-text convenience over `extractTerminalText` for callers that don't
+    /// need the base64-encoded socket-response wire format — currently the
+    /// fleet-switcher screen watcher (`TabManager.sweepForLimitBanners`), which
+    /// scans recent terminal output for Claude usage-limit banners. Never reads
+    /// scrollback (viewport only, matching the watcher's bounded 40-line read);
+    /// returns "" rather than an "ERROR: ..." string on failure so callers can
+    /// treat it as "nothing to scan" without special-casing errors.
+    func readTerminalText(terminalPanel: TerminalPanel, lineLimit: Int? = nil) -> String {
+        switch extractTerminalText(terminalPanel: terminalPanel, includeScrollback: false, lineLimit: lineLimit) {
+        case .success(let output):
+            return output
+        case .failure:
+            return ""
+        }
     }
 
     private struct PasteboardItemSnapshot {

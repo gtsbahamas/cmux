@@ -702,6 +702,7 @@ class TabManager: ObservableObject {
     private static let workspaceGitMetadataPollInterval: TimeInterval = 30
     private static let selectedWorkspaceGitMetadataPollInterval: TimeInterval = 5
     private static let claudeUsagePollInterval: TimeInterval = 300
+    private static let limitWatchInterval: TimeInterval = 2
     private nonisolated static let workspacePullRequestProbeTimeout: TimeInterval = 5.0
     @Published var selectedTabId: UUID? {
         willSet {
@@ -826,6 +827,11 @@ class TabManager: ObservableObject {
     private var workspaceGitMetadataPollTimer: DispatchSourceTimer?
     private var selectedWorkspaceGitMetadataPollTimer: DispatchSourceTimer?
     private var claudeUsagePollTimer: DispatchSourceTimer?
+    private var limitWatchTimer: DispatchSourceTimer?
+    /// Invoked on main when `sweepForLimitBanners` finds a Claude usage-limit banner
+    /// in a `.thinking` pane's recent terminal output. Registered by the fleet-switcher
+    /// rotation orchestrator (Task 11); unset here.
+    var onLimitDetected: ((Workspace, LimitMatch) -> Void)?
 #if DEBUG
     private var debugWorkspaceSwitchCounter: UInt64 = 0
     private var debugWorkspaceSwitchId: UInt64 = 0
@@ -875,6 +881,7 @@ class TabManager: ObservableObject {
         startWorkspaceGitMetadataPollTimer()
         startSelectedWorkspaceGitMetadataPollTimer()
         startUsagePollTimer()
+        startLimitWatchTimer()
 #if DEBUG
         setupUITestFocusShortcutsIfNeeded()
         setupSplitCloseRightUITestIfNeeded()
@@ -889,6 +896,7 @@ class TabManager: ObservableObject {
         workspaceGitMetadataPollTimer?.cancel()
         selectedWorkspaceGitMetadataPollTimer?.cancel()
         claudeUsagePollTimer?.cancel()
+        limitWatchTimer?.cancel()
     }
 
     // MARK: - Agent PID Sweep
@@ -1063,6 +1071,69 @@ class TabManager: ObservableObject {
             bytes[12], bytes[13], bytes[14], bytes[15]
         )
         return UUID(uuid: uuidBytes)
+    }
+
+    // MARK: - Limit Watch
+
+    /// Periodically scans `.thinking` agent panes for a Claude Code usage-limit
+    /// banner in their recent terminal output, so the fleet-switcher rotation
+    /// orchestrator (Task 11, via `onLimitDetected`) can react before the user
+    /// notices the agent stalled. Runs at a much tighter cadence than the other
+    /// sweeps here (2s vs. 30s/300s) because a stalled agent pane is time-sensitive,
+    /// but stays off the hot paths named in CLAUDE.md: reads are bounded to 40
+    /// lines, gated to `.thinking` panes with a live `claude_code` PID, and the
+    /// regex match itself runs off-main (see `sweepForLimitBanners`).
+    private func startLimitWatchTimer() {
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        let interval = Self.limitWatchInterval
+        timer.schedule(deadline: .now() + interval, repeating: interval)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.sweepForLimitBanners()
+            }
+        }
+        timer.resume()
+        limitWatchTimer = timer
+    }
+
+    /// Resolves which terminal panel to read for a `.thinking` tab's banner
+    /// scan: prefer the agent's own attributed surface (`agentSession.surfaceId`,
+    /// reported by the claude-hook — Task 6) since that's the pane the agent
+    /// process is actually attached to, falling back to the workspace's
+    /// currently focused terminal panel when no attribution is available yet.
+    private func limitWatchTerminalPanel(for tab: Workspace) -> TerminalPanel? {
+        if let surfaceIdString = tab.agentSession?.surfaceId,
+           let surfaceId = UUID(uuidString: surfaceIdString),
+           let panel = tab.terminalPanel(for: surfaceId) {
+            return panel
+        }
+        return tab.focusedTerminalPanel
+    }
+
+    /// Sweep body for `limitWatchTimer`. Already running on main by the time this
+    /// is called (see `startLimitWatchTimer`) — required because ghostty surface
+    /// reads are main-bound, the same constraint `read_screen`'s `TerminalController`
+    /// respects. Selects tabs and reads text here on main, then hops off-main
+    /// (`.utility`) to run the regex match, then back to main to invoke
+    /// `onLimitDetected`. Does not change focus or selection anywhere in this
+    /// path (socket focus policy).
+    private func sweepForLimitBanners() {
+        for tab in tabs where tab.agentState == .thinking
+              && tab.agentPIDs["claude_code"] != nil {
+            guard let panel = limitWatchTerminalPanel(for: tab) else { continue }
+            let text = TerminalController.shared.readTerminalText(terminalPanel: panel, lineLimit: 40)
+            guard !text.isEmpty else { continue }
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                guard let match = ClaudeLimitPatterns.match(in: text, now: Date(), calendar: .current) else {
+                    return
+                }
+                DispatchQueue.main.async { [weak self] in
+                    self?.onLimitDetected?(tab, match)
+                }
+            }
+        }
     }
 
     private func refreshTrackedWorkspaceGitMetadata() {
