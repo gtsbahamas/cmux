@@ -11636,6 +11636,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         contextContainingTabId(tabId)?.tabManager
     }
 
+    /// App-global liveness check for the idle-sleep power assertion: `true` if ANY
+    /// window's `TabManager` has ANY tab with a live agent PID registered. The
+    /// power assertion is a single app-wide resource, so it must be reconciled
+    /// against every window — a window with no agents must not tear down an
+    /// assertion another window's overnight rotation depends on.
+    func anyWindowHasLiveAgent() -> Bool {
+        for context in mainWindowContexts.values
+        where context.tabManager.tabs.contains(where: { !$0.agentPIDs.isEmpty }) {
+            return true
+        }
+        return false
+    }
+
     private func workspaceForMainActor(tabId: UUID) -> Workspace? {
         contextContainingTabId(tabId)?.tabManager.tabs.first(where: { $0.id == tabId })
     }

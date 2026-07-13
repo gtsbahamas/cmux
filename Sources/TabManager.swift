@@ -4,6 +4,7 @@ import Foundation
 import Bonsplit
 import CoreVideo
 import Combine
+import CryptoKit
 
 // MARK: - Tab Type Alias for Backwards Compatibility
 // The old Tab class is replaced by Workspace
@@ -700,6 +701,9 @@ class TabManager: ObservableObject {
     private static let initialWorkspaceGitProbeDelays: [TimeInterval] = [0, 0.5, 1.5, 3.0, 6.0, 10.0]
     private static let workspaceGitMetadataPollInterval: TimeInterval = 30
     private static let selectedWorkspaceGitMetadataPollInterval: TimeInterval = 5
+    private static let claudeUsagePollInterval: TimeInterval = 300
+    private static let limitWatchInterval: TimeInterval = 2
+    private static let claudeCapacityRestoreInterval: TimeInterval = 60
     private nonisolated static let workspacePullRequestProbeTimeout: TimeInterval = 5.0
     @Published var selectedTabId: UUID? {
         willSet {
@@ -823,6 +827,43 @@ class TabManager: ObservableObject {
     private var agentPIDSweepTimer: DispatchSourceTimer?
     private var workspaceGitMetadataPollTimer: DispatchSourceTimer?
     private var selectedWorkspaceGitMetadataPollTimer: DispatchSourceTimer?
+    private var claudeUsagePollTimer: DispatchSourceTimer?
+    private var limitWatchTimer: DispatchSourceTimer?
+    private var claudeCapacityRestoreTimer: DispatchSourceTimer?
+    /// Invoked on main when `sweepForLimitBanners` finds a Claude usage-limit banner
+    /// in a `.thinking` pane's recent terminal output. Registered by the fleet-switcher
+    /// rotation orchestrator (Task 11); unset here.
+    var onLimitDetected: ((Workspace, LimitMatch) -> Void)?
+
+    /// The fleet-switcher rotation orchestrator (Task 11). Owned here; wired with
+    /// production `Effects` (real `Darwin.kill`, GCD scheduling, agent-pane input,
+    /// notification sink) and driven via `onLimitDetected`, the
+    /// `set_agent_session` handler (`handleAgentSessionStarted`), and the capacity
+    /// timer below (`handleCapacityRestored`).
+    lazy var claudeRotationOrchestrator: ClaudeRotationOrchestrator = {
+        ClaudeRotationOrchestrator(
+            store: ClaudeAccountStore.shared,
+            effects: ClaudeRotationOrchestrator.Effects(
+                kill: { Darwin.kill($0, $1) },
+                isAlive: { Darwin.kill($0, 0) == 0 },
+                send: { workspace, text in workspace.sendCommandToAgentPane(text) },
+                notify: { workspace, title, body in
+                    TerminalNotificationStore.shared.addNotification(
+                        tabId: workspace.id,
+                        surfaceId: workspace.agentSession?.surfaceId.flatMap { UUID(uuidString: $0) },
+                        title: title,
+                        subtitle: "",
+                        body: body
+                    )
+                },
+                now: { Date() },
+                after: { delay, work in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+                },
+                workspaces: { [weak self] in self?.tabs ?? [] }
+            )
+        )
+    }()
 #if DEBUG
     private var debugWorkspaceSwitchCounter: UInt64 = 0
     private var debugWorkspaceSwitchId: UInt64 = 0
@@ -871,6 +912,16 @@ class TabManager: ObservableObject {
         startAgentPIDSweepTimer()
         startWorkspaceGitMetadataPollTimer()
         startSelectedWorkspaceGitMetadataPollTimer()
+        startUsagePollTimer()
+        startLimitWatchTimer()
+        startClaudeCapacityRestoreTimer()
+        // Route detected usage-limit banners into the rotation orchestrator.
+        onLimitDetected = { [weak self] workspace, match in
+            guard let self else { return }
+            let model: String
+            if case let .model(name) = match.scope { model = name } else { model = "" }
+            self.claudeRotationOrchestrator.handleLimitHit(workspace: workspace, match: match, model: model)
+        }
 #if DEBUG
         setupUITestFocusShortcutsIfNeeded()
         setupSplitCloseRightUITestIfNeeded()
@@ -884,6 +935,9 @@ class TabManager: ObservableObject {
         agentPIDSweepTimer?.cancel()
         workspaceGitMetadataPollTimer?.cancel()
         selectedWorkspaceGitMetadataPollTimer?.cancel()
+        claudeUsagePollTimer?.cancel()
+        limitWatchTimer?.cancel()
+        claudeCapacityRestoreTimer?.cancel()
     }
 
     // MARK: - Agent PID Sweep
@@ -939,6 +993,209 @@ class TabManager: ObservableObject {
         }
         timer.resume()
         selectedWorkspaceGitMetadataPollTimer = timer
+    }
+
+    // MARK: - Claude Account Usage Polling
+
+    /// Periodically refreshes per-account Claude usage (session/week/per-model
+    /// percentages) via `ClaudeUsageFetcher`, so sidebar/status surfaces and
+    /// the `account.usage.get` socket handler have reasonably fresh data
+    /// without requiring a manual poll.
+    private func startUsagePollTimer() {
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        let interval = Self.claudeUsagePollInterval
+        timer.schedule(deadline: .now() + interval, repeating: interval)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.pollUsageNow()
+            }
+        }
+        timer.resume()
+        claudeUsagePollTimer = timer
+    }
+
+    /// Fetches usage for every configured Claude account and updates
+    /// `ClaudeAccountStore`. Exposed beyond the timer so the account-rotation
+    /// orchestrator can force a fresh read right after switching accounts,
+    /// and so the `account.usage.get` socket handler (`TerminalController`)
+    /// can request an on-demand refresh.
+    func pollUsageNow() {
+        let store = ClaudeAccountStore.shared
+        for account in store.accounts() {
+            guard let token = store.token(for: account.name) else { continue }
+            let accountName = account.name
+            let wasInvalid = account.invalid
+            ClaudeUsageFetcher.fetch(token: token) { [weak self] outcome in
+                switch outcome {
+                case .usage(let usage):
+                    store.updateUsage(name: accountName, usage: usage)
+                case .invalidToken:
+                    store.markInvalid(name: accountName)
+                    // Dedup: notify only on the false -> true transition, so a
+                    // token that stays invalid across many 5-minute poll
+                    // cycles doesn't spam a fresh notification every time.
+                    guard !wasInvalid else { return }
+                    DispatchQueue.main.async { [weak self] in
+                        self?.notifyClaudeAccountTokenInvalid(accountName: accountName)
+                    }
+                case .unavailable:
+                    break
+                }
+            }
+        }
+    }
+
+    /// Posts a one-time notification that a Claude account's token is
+    /// invalid. `TerminalNotificationStore` notifications are always scoped
+    /// to a workspace tab; this event isn't tied to any particular one, so it
+    /// anchors to `selectedTabId`. If there's no selected tab (no workspaces
+    /// open), the notification is skipped — there's nowhere to attach it.
+    ///
+    /// The `surfaceId` is a deterministic per-account synthetic id (see
+    /// `invalidTokenNotificationSurfaceId`), NOT `nil`. The store keys each
+    /// notification's unique slot on `(tabId, surfaceId)` and evicts any
+    /// existing notification for that exact key. A bare `(selectedTabId, nil)`
+    /// slot would let a second invalid account in the same poll cycle erase
+    /// the first (the account name lives only in the body), and would collide
+    /// with unrelated tab-level `surfaceId: nil` notifications. A distinct id
+    /// per account gives each its own slot.
+    private func notifyClaudeAccountTokenInvalid(accountName: String) {
+        guard let tabId = selectedTabId else { return }
+        let title = String(
+            localized: "notifications.claudeAccountInvalid.title",
+            defaultValue: "Claude account token invalid"
+        )
+        let body = String(
+            localized: "notifications.claudeAccountInvalid.body",
+            defaultValue: "Claude account '\(accountName)' token is invalid — re-add it with cmux account add"
+        )
+        AppDelegate.shared?.notificationStore?.addNotification(
+            tabId: tabId,
+            surfaceId: Self.invalidTokenNotificationSurfaceId(forAccount: accountName),
+            title: title,
+            subtitle: "",
+            body: body
+        )
+    }
+
+    /// Deterministic, per-account synthetic surface id for the invalid-token
+    /// notification slot. Derived as a name-based (v5) UUID from the account
+    /// name under a fixed namespace, so:
+    ///   - it is stable for a given account (a still-invalid account maps to
+    ///     the same slot — though re-notify is already gated upstream by the
+    ///     false→true transition check, so the slot never re-fires on its own);
+    ///   - it is distinct across account names (two accounts going invalid in
+    ///     one poll cycle occupy separate slots and don't overwrite each other);
+    ///   - its version nibble is `5`, so it can never equal a real panel's
+    ///     random v4 `UUID()` — no collision with an actual surface, and never
+    ///     the bare `nil` slot that tab-level notifications use.
+    /// (A synthetic surface maps to no real panel, so click-to-open is a
+    /// no-op for this notification — acceptable, since its remedy is a CLI
+    /// command, not a panel to navigate to.)
+    private static func invalidTokenNotificationSurfaceId(forAccount name: String) -> UUID {
+        // Fixed namespace: a one-off random UUID reserved for this purpose.
+        let namespace = UUID(uuidString: "B7F3A1C2-9D4E-4A5B-8C6D-0E1F2A3B4C5D")!
+        var namespaceUUID = namespace.uuid
+        let namespaceData = withUnsafeBytes(of: &namespaceUUID) { Data($0) }
+        var hasher = Insecure.SHA1()
+        hasher.update(data: namespaceData)
+        hasher.update(data: Data(name.utf8))
+        var bytes = Array(hasher.finalize().prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x50  // version 5 (name-based, SHA-1)
+        bytes[8] = (bytes[8] & 0x3F) | 0x80  // RFC 4122 variant
+        let uuidBytes: uuid_t = (
+            bytes[0], bytes[1], bytes[2], bytes[3],
+            bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11],
+            bytes[12], bytes[13], bytes[14], bytes[15]
+        )
+        return UUID(uuid: uuidBytes)
+    }
+
+    // MARK: - Limit Watch
+
+    /// Periodically scans `.thinking` agent panes for a Claude Code usage-limit
+    /// banner in their recent terminal output, so the fleet-switcher rotation
+    /// orchestrator (Task 11, via `onLimitDetected`) can react before the user
+    /// notices the agent stalled. Runs at a much tighter cadence than the other
+    /// sweeps here (2s vs. 30s/300s) because a stalled agent pane is time-sensitive,
+    /// but stays off the hot paths named in CLAUDE.md: reads are bounded to 40
+    /// lines, gated to `.thinking` panes with a live `claude_code` PID, and the
+    /// regex match itself runs off-main (see `sweepForLimitBanners`).
+    private func startLimitWatchTimer() {
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        let interval = Self.limitWatchInterval
+        timer.schedule(deadline: .now() + interval, repeating: interval)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.sweepForLimitBanners()
+            }
+        }
+        timer.resume()
+        limitWatchTimer = timer
+    }
+
+    /// Periodically nudges the rotation orchestrator to re-check parked
+    /// workspaces (Task 11, step 9): when an account's `dryUntil` expires or a
+    /// usage refresh frees capacity, any workspace parked because every account
+    /// was dry can resume. Also refreshes usage first so the selection sees
+    /// current headroom. Off-hot-path (60 s cadence, main hop only to act).
+    private func startClaudeCapacityRestoreTimer() {
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        let interval = Self.claudeCapacityRestoreInterval
+        timer.schedule(deadline: .now() + interval, repeating: interval)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.pollUsageNow()
+                self.claudeRotationOrchestrator.handleCapacityRestored()
+            }
+        }
+        timer.resume()
+        claudeCapacityRestoreTimer = timer
+    }
+
+    /// Resolves which terminal panel to read for a `.thinking` tab's banner
+    /// scan: prefer the agent's own attributed surface (`agentSession.surfaceId`,
+    /// reported by the claude-hook — Task 6) since that's the pane the agent
+    /// process is actually attached to, falling back to the workspace's
+    /// currently focused terminal panel when no attribution is available yet.
+    private func limitWatchTerminalPanel(for tab: Workspace) -> TerminalPanel? {
+        if let surfaceIdString = tab.agentSession?.surfaceId,
+           let surfaceId = UUID(uuidString: surfaceIdString),
+           let panel = tab.terminalPanel(for: surfaceId) {
+            return panel
+        }
+        return tab.focusedTerminalPanel
+    }
+
+    /// Sweep body for `limitWatchTimer`. Already running on main by the time this
+    /// is called (see `startLimitWatchTimer`) — required because ghostty surface
+    /// reads are main-bound, the same constraint `read_screen`'s `TerminalController`
+    /// respects. Selects tabs and reads text here on main, then hops off-main
+    /// (`.utility`) to run the regex match, then back to main to invoke
+    /// `onLimitDetected`. Does not change focus or selection anywhere in this
+    /// path (socket focus policy).
+    private func sweepForLimitBanners() {
+        for tab in tabs where tab.agentState == .thinking
+              && tab.agentPIDs["claude_code"] != nil {
+            guard let panel = limitWatchTerminalPanel(for: tab) else { continue }
+            let text = TerminalController.shared.readTerminalText(terminalPanel: panel, lineLimit: 40)
+            guard !text.isEmpty else { continue }
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                guard let match = ClaudeLimitPatterns.match(in: text, now: Date(), calendar: .current) else {
+                    return
+                }
+                DispatchQueue.main.async { [weak self] in
+                    self?.onLimitDetected?(tab, match)
+                }
+            }
+        }
     }
 
     private func refreshTrackedWorkspaceGitMetadata() {
@@ -1038,6 +1295,10 @@ class TabManager: ObservableObject {
                 AppDelegate.shared?.notificationStore?.clearNotifications(forTabId: tab.id)
             }
         }
+        // Liveness is app-global: this per-window sweep reconciles the single
+        // app-wide assertion against ALL windows, so an agent-less window's tick
+        // can't end an assertion another window's rotation still needs.
+        AgentPowerAssertion.shared.update(hasLiveAgents: AppDelegate.shared?.anyWindowHasLiveAgent() ?? false)
     }
 
     private func gitProbeDirectory(for workspace: Workspace, panelId: UUID) -> String? {

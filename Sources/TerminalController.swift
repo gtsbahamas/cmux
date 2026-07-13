@@ -1809,11 +1809,35 @@ class TerminalController {
         case "clear_agent_pid":
             return clearAgentPID(args)
 
+        case "set_agent_session":
+            return setAgentSession(args)
+
+        case "clear_agent_session":
+            return clearAgentSession(args)
+
         case "set_agent_state":
             return setAgentState(args)
 
         case "get_agent_state":
             return getAgentState(args)
+
+        case "account_add":
+            return accountAdd(args)
+
+        case "account_remove":
+            return accountRemove(args)
+
+        case "account_list":
+            return accountList()
+
+        case "account_reorder":
+            return accountReorder(args)
+
+        case "account_switch":
+            return accountSwitch(args)
+
+        case "account_usage_get":
+            return accountUsageGet(args)
 
         case "clear_meta":
             return clearMeta(args)
@@ -1984,6 +2008,9 @@ class TerminalController {
 
         case "screenshot":
             return captureScreenshot(args)
+
+        case "debug_simulate_limit":
+            return debugSimulateLimit(args)
 #endif
 
         case "help":
@@ -2117,6 +2144,58 @@ class TerminalController {
             }
             let stateValue: Any = getResponse == "none" ? NSNull() : getResponse
             return v2Ok(id: id, result: ["state": stateValue])
+
+        // Claude accounts (fleet-switcher)
+        // NOTE (secrecy): `params` for account.add carries the token in the clear.
+        // Do not add logging of `params`/`jsonLine` to this method without redacting it.
+        case "account.add":
+            let name = (params["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let token = (params["token"] as? String) ?? ""
+            guard !name.isEmpty else {
+                return v2Error(id: id, code: "invalid_request", message: "Missing 'name' param")
+            }
+            guard !token.isEmpty else {
+                return v2Error(id: id, code: "invalid_request", message: "Missing 'token' param")
+            }
+            let addResponse = accountAdd(name: name, token: token)
+            guard addResponse == "OK" else {
+                return v2Error(id: id, code: "invalid_request", message: addResponse)
+            }
+            return v2Ok(id: id, result: ["ok": true])
+        case "account.remove":
+            let name = (params["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !name.isEmpty else {
+                return v2Error(id: id, code: "invalid_request", message: "Missing 'name' param")
+            }
+            let removeResponse = accountRemove(name: name)
+            guard removeResponse == "OK" else {
+                return v2Error(id: id, code: "invalid_request", message: removeResponse)
+            }
+            return v2Ok(id: id, result: ["ok": true])
+        case "account.list":
+            return v2Ok(id: id, result: ["accounts": accountListItems()])
+        case "account.reorder":
+            guard let names = params["names"] as? [String], !names.isEmpty else {
+                return v2Error(id: id, code: "invalid_request", message: "Missing 'names' param")
+            }
+            let reorderResponse = accountReorder(names: names)
+            guard reorderResponse == "OK" else {
+                return v2Error(id: id, code: "invalid_request", message: reorderResponse)
+            }
+            return v2Ok(id: id, result: ["ok": true])
+        case "account.switch":
+            let name = (params["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !name.isEmpty else {
+                return v2Error(id: id, code: "invalid_request", message: "Missing 'name' param")
+            }
+            let switchResponse = accountSwitch(name: name)
+            guard switchResponse == "OK" else {
+                return v2Error(id: id, code: "invalid_request", message: switchResponse)
+            }
+            return v2Ok(id: id, result: ["ok": true])
+        case "account.usage.get":
+            return v2Result(id: id, accountUsageResult(name: params["name"] as? String))
+
         case "system.capabilities":
             return v2Ok(id: id, result: v2Capabilities())
 
@@ -2541,6 +2620,12 @@ class TerminalController {
             "auth.login",
             "agent.state.set",
             "agent.state.get",
+            "account.add",
+            "account.remove",
+            "account.list",
+            "account.reorder",
+            "account.switch",
+            "account.usage.get",
             "window.list",
             "window.current",
             "window.focus",
@@ -5837,8 +5922,26 @@ class TerminalController {
         return result
     }
 
-    private func readTerminalTextBase64(terminalPanel: TerminalPanel, includeScrollback: Bool = false, lineLimit: Int? = nil) -> String {
-        guard let surface = terminalPanel.surface.surface else { return "ERROR: Terminal surface not found" }
+    /// Wraps the "ERROR: ..." messages `extractTerminalText` reports on failure.
+    /// `Result`'s `Failure` generic requires `Error` conformance, hence this thin
+    /// wrapper rather than returning `Result<String, String>` directly.
+    private struct TerminalTextExtractionFailure: Error {
+        let message: String
+    }
+
+    /// Shared terminal text extraction used by both the base64 socket-response
+    /// builder below and the plain-text convenience (`readTerminalText`) consumed
+    /// by the fleet-switcher screen watcher. Kept as the single source of truth
+    /// for the ghostty surface read + scrollback-candidate selection + line-limit
+    /// tailing so the two callers never drift.
+    private func extractTerminalText(
+        terminalPanel: TerminalPanel,
+        includeScrollback: Bool,
+        lineLimit: Int?
+    ) -> Result<String, TerminalTextExtractionFailure> {
+        guard let surface = terminalPanel.surface.surface else {
+            return .failure(TerminalTextExtractionFailure(message: "ERROR: Terminal surface not found"))
+        }
 
         func readSelectionText(pointTag: ghostty_point_tag_e) -> String? {
             let topLeft = ghostty_point_s(
@@ -5912,11 +6015,11 @@ class TerminalController {
             }) {
                 output = best
             } else {
-                return "ERROR: Failed to read terminal text"
+                return .failure(TerminalTextExtractionFailure(message: "ERROR: Failed to read terminal text"))
             }
         } else {
             guard let viewport = readSelectionText(pointTag: GHOSTTY_POINT_VIEWPORT) else {
-                return "ERROR: Failed to read terminal text"
+                return .failure(TerminalTextExtractionFailure(message: "ERROR: Failed to read terminal text"))
             }
             output = viewport
         }
@@ -5925,8 +6028,33 @@ class TerminalController {
             output = tailTerminalLines(output, maxLines: lineLimit)
         }
 
-        let base64 = output.data(using: .utf8)?.base64EncodedString() ?? ""
-        return "OK \(base64)"
+        return .success(output)
+    }
+
+    private func readTerminalTextBase64(terminalPanel: TerminalPanel, includeScrollback: Bool = false, lineLimit: Int? = nil) -> String {
+        switch extractTerminalText(terminalPanel: terminalPanel, includeScrollback: includeScrollback, lineLimit: lineLimit) {
+        case .success(let output):
+            let base64 = output.data(using: .utf8)?.base64EncodedString() ?? ""
+            return "OK \(base64)"
+        case .failure(let failure):
+            return failure.message
+        }
+    }
+
+    /// Plain-text convenience over `extractTerminalText` for callers that don't
+    /// need the base64-encoded socket-response wire format — currently the
+    /// fleet-switcher screen watcher (`TabManager.sweepForLimitBanners`), which
+    /// scans recent terminal output for Claude usage-limit banners. Never reads
+    /// scrollback (viewport only, matching the watcher's bounded 40-line read);
+    /// returns "" rather than an "ERROR: ..." string on failure so callers can
+    /// treat it as "nothing to scan" without special-casing errors.
+    func readTerminalText(terminalPanel: TerminalPanel, lineLimit: Int? = nil) -> String {
+        switch extractTerminalText(terminalPanel: terminalPanel, includeScrollback: false, lineLimit: lineLimit) {
+        case .success(let output):
+            return output
+        case .failure:
+            return ""
+        }
     }
 
     private struct PasteboardItemSnapshot {
@@ -11375,7 +11503,7 @@ class TerminalController {
           set_app_focus <active|inactive|clear> - Override app focus state
           simulate_app_active             - Trigger app active handler
           set_status <key> <value> [--icon=X] [--color=#hex] [--url=X] [--priority=N] [--format=plain|markdown] [--tab=X] - Set a status entry
-          set_agent_state <idle|thinking|awaiting-input|done|errored|clear> [--tab=X] - Set the sidebar agent badge
+          set_agent_state <idle|thinking|awaiting-input|done|errored|limit-hit|clear> [--tab=X] - Set the sidebar agent badge
           get_agent_state [--tab=X]        - Read the sidebar agent badge
           report_meta <key> <value> [--icon=X] [--color=#hex] [--url=X] [--priority=N] [--format=plain|markdown] [--tab=X] - Set sidebar metadata entry
           report_meta_block <key> [--priority=N] [--tab=X] -- <markdown> - Set freeform sidebar markdown block
@@ -14752,6 +14880,7 @@ class TerminalController {
                 // Still update PID tracking even if the status display hasn't changed.
                 if let pidValue {
                     tab.agentPIDs[key] = pidValue
+                    self.updateAgentPowerAssertion()
                 }
                 return
             }
@@ -14767,6 +14896,7 @@ class TerminalController {
             )
             if let pidValue {
                 tab.agentPIDs[key] = pidValue
+                self.updateAgentPowerAssertion()
             }
         }
         return "OK"
@@ -14788,6 +14918,7 @@ class TerminalController {
                 result = "OK (key not found)"
             }
             tab.agentPIDs.removeValue(forKey: key)
+            updateAgentPowerAssertion()
         }
         return result
     }
@@ -14813,6 +14944,7 @@ class TerminalController {
             if tab.agentState == nil {
                 tab.agentState = .thinking
             }
+            self.updateAgentPowerAssertion()
         }
         return "OK"
     }
@@ -14836,12 +14968,108 @@ class TerminalController {
             if tab.agentPIDs.isEmpty, tab.agentState != nil, tab.agentState != .errored {
                 tab.agentState = .done
             }
+            self.updateAgentPowerAssertion()
         }
         return "OK"
     }
 
+    /// Reconciles the idle-sleep power assertion against whether ANY window's
+    /// tabs currently have a live agent PID registered. The assertion is a single
+    /// app-wide resource, so liveness is computed app-globally (not from this
+    /// window's `tabManager` alone) — otherwise an agent-less window would tear
+    /// down an assertion another window's rotation depends on. Must run on main.
+    private func updateAgentPowerAssertion() {
+        let hasLiveAgents = AppDelegate.shared?.anyWindowHasLiveAgent() ?? false
+        AgentPowerAssertion.shared.update(hasLiveAgents: hasLiveAgents)
+    }
+
+    /// Register agent session attribution (session id, surface, cwd, account) reported by the
+    /// claude-hook so the rotation orchestrator can later `claude --resume <sessionId>` on the
+    /// correct pane. Usage: set_agent_session <sessionId> --tab=<id> [--surface=<id>] [--cwd=<path>] [--account=<name>]
+    private func setAgentSession(_ args: String) -> String {
+        let parsed = parseOptions(args)
+        guard let sessionId = parsed.positional.first, !sessionId.isEmpty else {
+            return "ERROR: Usage: set_agent_session <sessionId> --tab=<id> [--surface=<id>] [--cwd=<path>] [--account=<name>]"
+        }
+        let surfaceId = parsed.options["surface"]
+        let cwd = parsed.options["cwd"]
+        let account = parsed.options["account"]
+        let tabResolution = resolveTabIdForSidebarMutation(reportArgs: args, options: parsed.options)
+        guard let targetTabId = tabResolution.tabId else {
+            return tabResolution.error ?? "ERROR: No tab selected"
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let tab = self.tabForSidebarMutation(id: targetTabId) else { return }
+            tab.agentSession = AgentSessionInfo(
+                sessionId: sessionId,
+                surfaceId: surfaceId,
+                cwd: cwd,
+                account: account
+            )
+#if DEBUG
+            dlog("agent.session.set sid=\(sessionId) surface=\(surfaceId ?? "-") account=\(account ?? "-")")
+#endif
+            // A resumed session registering here is the fleet-switcher's signal
+            // to nudge the rotated agent to continue (Task 11, step 8).
+            tab.owningTabManager?.claudeRotationOrchestrator.handleAgentSessionStarted(workspace: tab)
+        }
+        return "OK"
+    }
+
+    /// Unregister agent session attribution. Usage: clear_agent_session --tab=<id>
+    private func clearAgentSession(_ args: String) -> String {
+        let parsed = parseOptions(args)
+        let tabResolution = resolveTabIdForSidebarMutation(reportArgs: args, options: parsed.options)
+        guard let targetTabId = tabResolution.tabId else {
+            return tabResolution.error ?? "ERROR: No tab selected"
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let tab = self.tabForSidebarMutation(id: targetTabId) else { return }
+            tab.agentSession = nil
+#if DEBUG
+            dlog("agent.session.clear")
+#endif
+        }
+        return "OK"
+    }
+
+#if DEBUG
+    /// DEBUG-only: synthesize a `LimitMatch` and drive the fleet-switcher's
+    /// rotation orchestrator directly, bypassing screen-text pattern matching,
+    /// so the full rotation path (kill → resume → nudge → notify) can be
+    /// exercised live without burning real Claude quota (spec §7).
+    ///
+    /// Usage: debug_simulate_limit [--tab=<id>] [--scope=session|week|model:opus]
+    /// Requires the target workspace to already have an `agentSession` set
+    /// (i.e. a real `claude` process running, reported via the claude-hook) —
+    /// same precondition as `TabManager.onLimitDetected` in production.
+    private func debugSimulateLimit(_ args: String) -> String {
+        let parsed = parseOptions(args)
+        let scopeArg = parsed.options["scope"] ?? "session"
+        guard let scope = LimitScope(key: scopeArg) else {
+            return "ERROR: Invalid --scope '\(scopeArg)' — expected session|week|model:<name>"
+        }
+        let tabResolution = resolveTabIdForSidebarMutation(reportArgs: args, options: parsed.options)
+        guard let targetTabId = tabResolution.tabId else {
+            return tabResolution.error ?? "ERROR: No tab selected"
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let tab = self.tabForSidebarMutation(id: targetTabId) else { return }
+            let match = LimitMatch(scope: scope, resetsAt: nil)
+            // Mirrors `TabManager.onLimitDetected`'s model derivation: only a
+            // `.model(name)` scope carries a specific model; session/week
+            // limits apply account-wide, so `model` is empty.
+            let model: String
+            if case let .model(name) = scope { model = name } else { model = "" }
+            dlog("debug.simulate_limit scope=\(scope.key) tab=\(tab.id)")
+            tab.owningTabManager?.claudeRotationOrchestrator.handleLimitHit(workspace: tab, match: match, model: model)
+        }
+        return "OK"
+    }
+#endif
+
     /// Set the sidebar agent badge.
-    /// Usage: set_agent_state <idle|thinking|awaiting-input|done|errored|clear> [--tab=<id>]
+    /// Usage: set_agent_state <idle|thinking|awaiting-input|done|errored|limit-hit|clear> [--tab=<id>]
     private func setAgentState(_ args: String) -> String {
         let parsed = parseOptions(args)
         let usage = "ERROR: Usage: set_agent_state <"
@@ -14885,6 +15113,169 @@ class TerminalController {
             }
         }
         return result
+    }
+
+    // MARK: - Claude accounts (fleet-switcher)
+    //
+    // Thin wiring over `ClaudeAccountStore.shared`, which owns its own
+    // serial queue — these handlers never touch Workspace/AppKit/Ghostty UI
+    // state, so (per the repo's socket threading policy) they run inline on
+    // the calling command queue with no `DispatchQueue.main` hop.
+    //
+    // Each command below has a typed "core" overload (used directly by the
+    // v2 JSON cases in `processV2Command`) and a string-args overload (used
+    // by the v1 switch, matching the `setAgentState`/`getAgentState` idiom).
+    // `account.add`'s token is passed through the typed overload only — it
+    // is deliberately never round-tripped through the v1 string tokenizer,
+    // so an unusual character in a token can't be mis-split. Neither
+    // overload logs its arguments: `account.add`'s token must never reach
+    // a log. (Audited: nothing in `processV2Command`/`executeSocketLine`
+    // logs the raw command line or `params` today — if that ever changes,
+    // `method == "account.add"` must be redacted before logging.)
+
+    /// Register a new Claude account. Usage: account_add <name> <token>
+    private func accountAdd(name: String, token: String) -> String {
+        // Trim here (not just at each call site) so every entry point — v1 and
+        // v2 alike — is protected from a trailing newline/whitespace on the
+        // token, a documented gotcha for API keys in this repo (see root
+        // CLAUDE.md "Known Gotchas": trailing whitespace causes auth failures).
+        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedToken.isEmpty else {
+            return "ERROR: Usage: account_add <name> <token>"
+        }
+        do {
+            try ClaudeAccountStore.shared.add(name: name, token: trimmedToken)
+            return "OK"
+        } catch {
+            return "ERROR: \(error.localizedDescription)"
+        }
+    }
+
+    private func accountAdd(_ args: String) -> String {
+        let parsed = parseOptions(args)
+        guard parsed.positional.count >= 2 else {
+            return "ERROR: Usage: account_add <name> <token>"
+        }
+        return accountAdd(name: parsed.positional[0], token: parsed.positional[1])
+    }
+
+    /// Forget a Claude account (deletes its token file). Usage: account_remove <name>
+    private func accountRemove(name: String) -> String {
+        do {
+            try ClaudeAccountStore.shared.remove(name: name)
+            return "OK"
+        } catch {
+            return "ERROR: \(error.localizedDescription)"
+        }
+    }
+
+    private func accountRemove(_ args: String) -> String {
+        let parsed = parseOptions(args)
+        guard let name = parsed.positional.first, !name.isEmpty else {
+            return "ERROR: Usage: account_remove <name>"
+        }
+        return accountRemove(name: name)
+    }
+
+    /// Reorder accounts. `names` must contain exactly the current set of account names.
+    /// Usage: account_reorder <name1> <name2> ...
+    private func accountReorder(names: [String]) -> String {
+        do {
+            try ClaudeAccountStore.shared.reorder(names: names)
+            return "OK"
+        } catch {
+            return "ERROR: \(error.localizedDescription)"
+        }
+    }
+
+    private func accountReorder(_ args: String) -> String {
+        let parsed = parseOptions(args)
+        guard !parsed.positional.isEmpty else {
+            return "ERROR: Usage: account_reorder <name1> <name2> ..."
+        }
+        return accountReorder(names: parsed.positional)
+    }
+
+    /// Switch the active Claude account. Usage: account_switch <name>
+    private func accountSwitch(name: String) -> String {
+        do {
+            try ClaudeAccountStore.shared.setActive(name: name)
+            return "OK"
+        } catch {
+            return "ERROR: \(error.localizedDescription)"
+        }
+    }
+
+    private func accountSwitch(_ args: String) -> String {
+        let parsed = parseOptions(args)
+        guard let name = parsed.positional.first, !name.isEmpty else {
+            return "ERROR: Usage: account_switch <name>"
+        }
+        return accountSwitch(name: name)
+    }
+
+    /// List every account (never includes tokens). Usage: account_list
+    private func accountListItems() -> [[String: Any]] {
+        let active = ClaudeAccountStore.shared.activeAccountName()
+        return ClaudeAccountStore.shared.accounts().map { account -> [String: Any] in
+            [
+                "name": account.name,
+                "order": account.order,
+                "active": account.name == active,
+                "invalid": account.invalid,
+                "dry": accountDryPayload(account),
+                "usage": v2OrNull(account.lastUsage.map { accountUsagePayload($0) }),
+            ]
+        }
+    }
+
+    private func accountList() -> String {
+        v2Encode(["accounts": accountListItems()])
+    }
+
+    /// `dryUntil` keyed by `LimitScope.key` ("session", "week", "model:<name>") → ISO 8601 timestamp.
+    /// Always an object (possibly empty), never null.
+    private func accountDryPayload(_ account: ClaudeAccount) -> [String: String] {
+        Dictionary(uniqueKeysWithValues: account.dryUntil.map { scope, until in
+            (scope.key, ISO8601DateFormatter().string(from: until))
+        })
+    }
+
+    private func accountUsagePayload(_ usage: ClaudeAccountUsage) -> [String: Any] {
+        [
+            "session": v2OrNull(usage.sessionPercent),
+            "week": v2OrNull(usage.weekPercent),
+            "fetchedAt": ISO8601DateFormatter().string(from: usage.fetchedAt),
+        ]
+    }
+
+    /// Usage percentages for one account (or the active account when `name` is nil).
+    /// Usage: account_usage_get [name]
+    private func accountUsageResult(name: String?) -> V2CallResult {
+        let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedName = trimmedName.isEmpty ? ClaudeAccountStore.shared.activeAccountName() : trimmedName
+        guard let resolvedName, !resolvedName.isEmpty else {
+            return .err(code: "invalid_request", message: "No account name given and no active account set", data: nil)
+        }
+        guard let account = ClaudeAccountStore.shared.accounts().first(where: { $0.name == resolvedName }) else {
+            return .err(
+                code: "not_found",
+                message: ClaudeAccountStore.StoreError.unknownAccount(resolvedName).localizedDescription,
+                data: nil
+            )
+        }
+        let usage: Any = account.lastUsage.map { accountUsagePayload($0) } ?? NSNull()
+        return .ok(["name": resolvedName, "usage": usage])
+    }
+
+    private func accountUsageGet(_ args: String) -> String {
+        let parsed = parseOptions(args)
+        switch accountUsageResult(name: parsed.positional.first) {
+        case .ok(let payload):
+            return v2Encode(payload)
+        case .err(_, let message, _):
+            return "ERROR: \(message)"
+        }
     }
 
     private func sidebarMetadataLine(_ entry: SidebarStatusEntry) -> String {

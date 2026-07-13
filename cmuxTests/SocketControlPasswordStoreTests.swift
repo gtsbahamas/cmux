@@ -335,8 +335,8 @@ final class CmuxCLIPathInstallerTests: XCTestCase {
 // Regression coverage for `cmux icat` (inline images via the Kitty graphics
 // protocol). Lives in this file to reuse its `@testable import` and avoid a
 // separate pbxproj registration; it exercises the pure sequence builder
-// (`CMUXCLI.kittyGraphicsSequence`) rather than source text, per the repo's
-// runtime-behavior test policy.
+// (`KittyGraphics.sequence`, which `CMUXCLI.kittyGraphicsSequence` delegates
+// to) rather than source text, per the repo's runtime-behavior test policy.
 final class CLIIcatKittyGraphicsTests: XCTestCase {
 
     /// Split an emitted sequence into its APC chunks: (control-data, payload-bytes)
@@ -373,7 +373,7 @@ final class CLIIcatKittyGraphicsTests: XCTestCase {
 
     func testSingleChunkFramingAndPayloadRoundTrip() {
         let png = Data(pngMagic + Array(repeating: UInt8(0x42), count: 100))
-        let seq = CMUXCLI.kittyGraphicsSequence(png: png, cols: nil, rows: nil)
+        let seq = KittyGraphics.sequence(png: png, cols: nil, rows: nil)
         let chunks = parseChunks(seq)
         XCTAssertEqual(chunks.count, 1, "a small image should transmit as a single chunk")
         XCTAssertEqual(chunks[0].control, "a=T,f=100,m=0",
@@ -384,7 +384,7 @@ final class CLIIcatKittyGraphicsTests: XCTestCase {
 
     func testScalingFlagsInjectColsAndRows() {
         let png = Data(pngMagic)
-        let seq = CMUXCLI.kittyGraphicsSequence(png: png, cols: 20, rows: 10)
+        let seq = KittyGraphics.sequence(png: png, cols: 20, rows: 10)
         let chunks = parseChunks(seq)
         XCTAssertEqual(chunks.count, 1)
         XCTAssertEqual(chunks[0].control, "a=T,f=100,c=20,r=10,m=0")
@@ -392,7 +392,7 @@ final class CLIIcatKittyGraphicsTests: XCTestCase {
 
     func testNonPositiveDimensionsAreOmitted() {
         let png = Data(pngMagic)
-        let seq = CMUXCLI.kittyGraphicsSequence(png: png, cols: 0, rows: -5)
+        let seq = KittyGraphics.sequence(png: png, cols: 0, rows: -5)
         let chunks = parseChunks(seq)
         XCTAssertEqual(chunks[0].control, "a=T,f=100,m=0",
                        "non-positive width/height must not emit c=/r=")
@@ -404,7 +404,7 @@ final class CLIIcatKittyGraphicsTests: XCTestCase {
         var raw: [UInt8] = []
         for k in 0..<5000 { raw.append(UInt8(k % 251)) }
         let png = Data(raw)
-        let seq = CMUXCLI.kittyGraphicsSequence(png: png, cols: nil, rows: nil)
+        let seq = KittyGraphics.sequence(png: png, cols: nil, rows: nil)
         let chunks = parseChunks(seq)
         XCTAssertEqual(chunks.count, 2, "base64 payload over 4096 bytes must split into two chunks")
         XCTAssertEqual(chunks[0].control, "a=T,f=100,m=1", "first chunk carries full control data and m=1")

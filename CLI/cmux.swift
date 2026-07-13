@@ -1802,6 +1802,9 @@ struct CMUXCLI {
         case "float":
             try runFloatCommand(commandArgs: commandArgs, client: client, windowId: windowId, jsonOutput: jsonOutput, idFormat: idFormat)
 
+        case "account":
+            try runAccountCommand(commandArgs: commandArgs, client: client, jsonOutput: jsonOutput, idFormat: idFormat)
+
         case "focus-pane":
             let workspaceArg = workspaceFromArgsOrEnv(commandArgs, windowOverride: windowId)
             guard let paneRaw = optionValue(commandArgs, name: "--pane") ?? commandArgs.first else {
@@ -8148,35 +8151,14 @@ struct CMUXCLI {
     /// `internal`, not `private`) so tests can assert on the framing/chunking
     /// without going through stdout. `cols`/`rows`, when > 0, scale the image to
     /// a terminal cell grid (Kitty `c=`/`r=`).
+    ///
+    /// The actual byte-building logic lives in `KittyGraphics.sequence` (see
+    /// `Sources/KittyGraphics.swift`), which is compiled into both the app
+    /// target and this CLI target so `cmuxTests` can reach it via
+    /// `@testable import cmux` without depending on this CLI-only target.
+    /// This delegate keeps every existing `cmux icat` call site unchanged.
     static func kittyGraphicsSequence(png: Data, cols: Int?, rows: Int?) -> Data {
-        let payload = Array(png.base64EncodedString().utf8)
-
-        // First-chunk control data: transmit-and-display (a=T), PNG (f=100),
-        // optional cell-grid scaling (c=cols, r=rows).
-        var control = "a=T,f=100"
-        if let cols = cols, cols > 0 { control += ",c=\(cols)" }
-        if let rows = rows, rows > 0 { control += ",r=\(rows)" }
-
-        // The Kitty protocol requires the base64 payload be split into chunks of
-        // at most 4096 bytes, each wrapped in an APC (ESC _G ... ESC \) with m=1
-        // on every chunk but the last (m=0). Control data goes on the first chunk only.
-        let chunkSize = 4096
-        var out = Data()
-        var offset = 0
-        var first = true
-        repeat {
-            let end = min(offset + chunkSize, payload.count)
-            let isLast = end >= payload.count
-            let header = first ? "\u{1B}_G\(control),m=\(isLast ? 0 : 1);"
-                               : "\u{1B}_Gm=\(isLast ? 0 : 1);"
-            out.append(Data(header.utf8))
-            out.append(contentsOf: payload[offset..<end])
-            out.append(Data("\u{1B}\\".utf8))
-            offset = end
-            first = false
-            if isLast { break }
-        } while offset < payload.count
-        return out
+        KittyGraphics.sequence(png: png, cols: cols, rows: rows)
     }
 
     /// Load an image and return PNG-encoded bytes. PNG input is returned as-is;
@@ -8392,6 +8374,148 @@ struct CMUXCLI {
             extra += " \(w)x\(h)@\(x),\(y)"
         }
         return v2OKSummary(payload, idFormat: idFormat, kinds: ["surface", "workspace"]) + extra
+    }
+
+    // MARK: - Claude accounts (fleet-switcher)
+
+    /// Reads one line from stdin with terminal echo disabled, for prompting a secret
+    /// (API token) interactively. Restores the terminal's prior echo setting on return.
+    private func readSecretLine(prompt: String) -> String? {
+        FileHandle.standardError.write(Data(prompt.utf8))
+        var old = termios(); tcgetattr(STDIN_FILENO, &old)
+        var raw = old; raw.c_lflag &= ~tcflag_t(ECHO)
+        tcsetattr(STDIN_FILENO, TCSANOW, &raw)
+        defer { tcsetattr(STDIN_FILENO, TCSANOW, &old); FileHandle.standardError.write(Data("\n".utf8)) }
+        return readLine(strippingNewline: true)
+    }
+
+    private func runAccountCommand(
+        commandArgs: [String],
+        client: SocketClient,
+        jsonOutput: Bool,
+        idFormat: CLIIDFormat
+    ) throws {
+        // commandArgs are the args after "account"; the sub-subcommand is the first non-flag.
+        guard let subIndex = commandArgs.firstIndex(where: { !$0.hasPrefix("-") }) else {
+            throw CLIError(message: "Usage: cmux account <add|list|remove|reorder|switch> ...")
+        }
+        let sub = commandArgs[subIndex].lowercased()
+        var rest = commandArgs
+        rest.remove(at: subIndex)
+
+        switch sub {
+        case "add":
+            var tokenStdin = false
+            var positional: [String] = []
+            for arg in rest {
+                if arg == "--token-stdin" {
+                    tokenStdin = true
+                } else {
+                    positional.append(arg)
+                }
+            }
+            guard let name = positional.first, !name.isEmpty else {
+                throw CLIError(message: "Usage: cmux account add <name> [--token-stdin]")
+            }
+
+            // Read the token from stdin (non-interactive / scripted use, or when explicitly
+            // requested) or via an echo-disabled prompt. The token never appears in
+            // commandArgs, so it is never captured by CLI telemetry/debug logging.
+            let readFromStdin = tokenStdin || isatty(STDIN_FILENO) != 1
+            let rawToken = readFromStdin
+                ? readLine(strippingNewline: true)
+                : readSecretLine(prompt: "Enter API token for account '\(name)': ")
+            let token = (rawToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !token.isEmpty else {
+                throw CLIError(message: "account add: no token provided")
+            }
+            if !token.hasPrefix("sk-ant-") {
+                FileHandle.standardError.write(Data("Warning: token does not look like a Claude API token (expected it to start with 'sk-ant-') — adding anyway\n".utf8))
+            }
+
+            let payload = try client.sendV2(method: "account.add", params: ["name": name, "token": token])
+            printV2Payload(payload, jsonOutput: jsonOutput, idFormat: idFormat, fallbackText: "OK added account '\(name)'")
+
+        case "list":
+            let payload = try client.sendV2(method: "account.list")
+            if jsonOutput {
+                print(jsonString(formatIDs(payload, mode: idFormat)))
+            } else {
+                print(renderAccountList(payload))
+            }
+
+        case "remove":
+            guard let name = rest.first(where: { !$0.hasPrefix("-") }), !name.isEmpty else {
+                throw CLIError(message: "Usage: cmux account remove <name>")
+            }
+            let payload = try client.sendV2(method: "account.remove", params: ["name": name])
+            printV2Payload(payload, jsonOutput: jsonOutput, idFormat: idFormat, fallbackText: "OK removed account '\(name)'")
+
+        case "reorder":
+            let names = rest.filter { !$0.hasPrefix("-") }
+            guard !names.isEmpty else {
+                throw CLIError(message: "Usage: cmux account reorder <name1> <name2> ...")
+            }
+            let payload = try client.sendV2(method: "account.reorder", params: ["names": names])
+            printV2Payload(payload, jsonOutput: jsonOutput, idFormat: idFormat, fallbackText: "OK reordered accounts: \(names.joined(separator: ", "))")
+
+        case "switch":
+            guard let name = rest.first(where: { !$0.hasPrefix("-") }), !name.isEmpty else {
+                throw CLIError(message: "Usage: cmux account switch <name>")
+            }
+            let payload = try client.sendV2(method: "account.switch", params: ["name": name])
+            printV2Payload(payload, jsonOutput: jsonOutput, idFormat: idFormat, fallbackText: "OK switched to account '\(name)'")
+
+        default:
+            throw CLIError(message: "Unknown account subcommand: \(sub). Usage: cmux account <add|list|remove|reorder|switch>")
+        }
+    }
+
+    /// Renders `account.list`'s `{accounts:[{name,order,active,invalid,dry,usage}]}` payload
+    /// as: active marker (`\u{25CF}`/`\u{25CB}`), name, an `[invalid]` flag, usage percentages
+    /// (or "usage unknown"), and any dry scopes with their until-times.
+    private func renderAccountList(_ payload: [String: Any]) -> String {
+        let accounts = (payload["accounts"] as? [[String: Any]] ?? [])
+            .sorted { (intFromAny($0["order"]) ?? 0) < (intFromAny($1["order"]) ?? 0) }
+        guard !accounts.isEmpty else { return "No accounts" }
+
+        var lines: [String] = []
+        for account in accounts {
+            let name = (account["name"] as? String) ?? "?"
+            let active = (account["active"] as? Bool) == true
+            let invalid = (account["invalid"] as? Bool) == true
+            let marker = active ? "\u{25CF}" : "\u{25CB}"
+            var header = "\(marker) \(name)"
+            if invalid {
+                header += "  [invalid]"
+            }
+            lines.append(header)
+
+            if let usage = account["usage"] as? [String: Any] {
+                let sessionStr = doubleFromAny(usage["session"]).map { String(format: "%.0f%%", $0) } ?? "n/a"
+                let weekStr = doubleFromAny(usage["week"]).map { String(format: "%.0f%%", $0) } ?? "n/a"
+                var usageLine = "    session \(sessionStr) / week \(weekStr)"
+                if let fetchedAt = usage["fetchedAt"] as? String {
+                    usageLine += "  (as of \(fetchedAt))"
+                }
+                lines.append(usageLine)
+            } else {
+                lines.append("    usage unknown")
+            }
+
+            if let dry = account["dry"] as? [String: Any], !dry.isEmpty {
+                let scopes = dry
+                    .compactMap { key, value -> String? in
+                        guard let until = value as? String else { return nil }
+                        return "\(key) until \(until)"
+                    }
+                    .sorted()
+                if !scopes.isEmpty {
+                    lines.append("    dry: \(scopes.joined(separator: ", "))")
+                }
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func parseTreeCommandOptions(_ args: [String]) throws -> TreeCommandOptions {
@@ -11589,6 +11713,22 @@ struct CMUXCLI {
                     client: client
                 )
             }
+            // Record session attribution (id/surface/cwd/account) so the rotation
+            // orchestrator can later `claude --resume <sessionId>` on this pane.
+            if let sessionId = parsedInput.sessionId {
+                var sessionCommand = "set_agent_session \(sessionId) --tab=\(workspaceId)"
+                if !surfaceId.isEmpty {
+                    sessionCommand += " --surface=\"\(surfaceId)\""
+                }
+                if let cwd = parsedInput.cwd?.trimmingCharacters(in: .whitespacesAndNewlines), !cwd.isEmpty {
+                    sessionCommand += " --cwd=\"\(cwd)\""
+                }
+                if let account = ProcessInfo.processInfo.environment["CMUX_CLAUDE_ACCOUNT"]?
+                    .trimmingCharacters(in: .whitespacesAndNewlines), !account.isEmpty {
+                    sessionCommand += " --account=\"\(account)\""
+                }
+                _ = try? sendV1Command(sessionCommand, client: client)
+            }
             print("OK")
 
         case "stop", "idle":
@@ -11747,6 +11887,7 @@ struct CMUXCLI {
                 let workspaceId = consumedSession.workspaceId
                 _ = try? clearClaudeStatus(client: client, workspaceId: workspaceId)
                 _ = try? sendV1Command("clear_agent_pid claude_code --tab=\(workspaceId)", client: client)
+                _ = try? sendV1Command("clear_agent_session --tab=\(workspaceId)", client: client)
                 _ = try? sendV1Command("clear_notifications --tab=\(workspaceId)", client: client)
             }
             print("OK")
@@ -13484,6 +13625,11 @@ struct CMUXCLI {
           list-panes [--workspace <id|ref>]
           list-pane-surfaces [--workspace <id|ref>] [--pane <id|ref>]
           tree [--all] [--workspace <id|ref|index>]
+          account add <name> [--token-stdin]   (reads API token from stdin, or prompts with echo disabled)
+          account list
+          account remove <name>
+          account reorder <name1> <name2> ...
+          account switch <name>
           focus-pane --pane <id|ref> [--workspace <id|ref>]
           new-pane [--type <terminal|browser>] [--direction <left|right|up|down>] [--workspace <id|ref>] [--url <url>]
           new-surface [--type <terminal|browser>] [--pane <id|ref>] [--workspace <id|ref>] [--url <url>]
