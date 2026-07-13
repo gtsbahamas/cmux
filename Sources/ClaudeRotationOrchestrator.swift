@@ -195,10 +195,18 @@ final class ClaudeRotationOrchestrator {
             guard let pr = workspace.pendingRotation, pr.phase == .parked,
                   let ctx = contexts[workspace.id] else { continue }
 
+            // `excluding: nil` here (NOT `ctx.fromAccount`): `selectNext` already
+            // filters out dry + invalid accounts, so the original account is only
+            // pickable once its `dryUntil` has actually expired — at which point it
+            // is legitimately re-eligible. Excluding it would permanently strand a
+            // single-account setup: it would never re-pick its own account even
+            // after the limit reset, staying parked forever. (The INITIAL rotation
+            // in `handleLimitHit` still excludes the just-limited account, which is
+            // correct — that account is dry there and we want to rotate away.)
             let next = ClaudeAccountSelection.selectNext(
                 from: store.accounts(),
                 model: ctx.model,
-                excluding: ctx.fromAccount.isEmpty ? nil : ctx.fromAccount,
+                excluding: nil,
                 now: now
             )
             guard let next else { continue }  // still fully dry — stay parked
@@ -208,7 +216,8 @@ final class ClaudeRotationOrchestrator {
             refreshed.pid = workspace.agentPIDs["claude_code"]
             contexts[workspace.id] = refreshed
 
-            // Leave the limit-hit badge; the nudge will set `.thinking`.
+            // Clear the stale limit-hit badge now that we're rotating; the nudge
+            // sets `.thinking` once the resumed session is running.
             workspace.agentState = nil
             beginRotation(workspace: workspace, to: next.name, sessionId: pr.sessionId, now: now)
         }

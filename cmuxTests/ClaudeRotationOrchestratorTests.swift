@@ -265,6 +265,53 @@ final class ClaudeRotationOrchestratorTests: XCTestCase {
         XCTAssertEqual(sends, ["claude --resume sess-1\n"])
     }
 
+    /// Single-account setup: the account hits a limit and parks (dry for 1 h).
+    /// After the clock passes its `dryUntil`, capacity-restore must re-pick the
+    /// SAME (now-un-dry) account and fully rotate — killing the still-alive
+    /// stalled process and resuming. Guards the recovery `excluding: nil`
+    /// re-eligibility fix: excluding `fromAccount` would strand this forever.
+    func testParkedRecoveryReusesResetOriginalAccount() {
+        freshHarness()
+        try! store.add(name: "acct-a", token: "t1")   // the only account
+        let ws = makeWorkspace(sessionId: "sess-1", account: "acct-a", pid: 321)
+        workspacesProvider = { [ws] }
+
+        // Session limit → all dry → park (marks acct-a dry for 1 h; no kill).
+        orchestrator.handleLimitHit(workspace: ws, match: LimitMatch(scope: .session, resetsAt: nil), model: "opus")
+        XCTAssertEqual(ws.pendingRotation?.phase, .parked)
+        XCTAssertTrue(kills.isEmpty)
+
+        // Still dry now → capacity-restore is a no-op (stays parked).
+        orchestrator.handleCapacityRestored()
+        XCTAssertEqual(ws.pendingRotation?.phase, .parked)
+        XCTAssertTrue(kills.isEmpty)
+
+        // Advance past the 1 h session dry interval — acct-a is un-dry again.
+        scheduler.advance(by: 3601)
+        XCTAssertFalse(store.accounts().first { $0.name == "acct-a" }!.isDry(for: .session, now: scheduler.now))
+
+        // The stalled process is still alive; recovery must SIGTERM + resume it.
+        orchestrator.handleCapacityRestored()
+        XCTAssertEqual(store.activeAccountName(), "acct-a")   // re-selected the reset account
+        XCTAssertEqual(ws.pendingRotation?.phase, .killing)
+        XCTAssertEqual(kills.count, 1)
+        XCTAssertEqual(kills[0].0, 321)
+        XCTAssertEqual(kills[0].1, SIGTERM)
+
+        // Death → resume → session-start → nudge → cleared.
+        isProcessAlive = false
+        scheduler.advance(by: 0.2)                            // kill poll detects death
+        scheduler.advance(by: 0.8)                            // shell repaint → resume
+        XCTAssertEqual(ws.pendingRotation?.phase, .awaitingRelaunch)
+        XCTAssertEqual(sends, ["claude --resume sess-1\n"])
+
+        orchestrator.handleAgentSessionStarted(workspace: ws)
+        scheduler.advance(by: 1.0)                            // nudge
+        XCTAssertEqual(sends, ["claude --resume sess-1\n", "continue\n"])
+        XCTAssertNil(ws.pendingRotation)
+        XCTAssertEqual(ws.agentState, .thinking)
+    }
+
     // MARK: - Idempotence
 
     func testDoubleDetectionIsIdempotent() {
