@@ -1295,6 +1295,7 @@ class TabManager: ObservableObject {
                 AppDelegate.shared?.notificationStore?.clearNotifications(forTabId: tab.id)
             }
         }
+        AgentPowerAssertion.shared.update(hasLiveAgents: tabs.contains { !$0.agentPIDs.isEmpty })
     }
 
     private func gitProbeDirectory(for workspace: Workspace, panelId: UUID) -> String? {

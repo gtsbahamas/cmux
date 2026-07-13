@@ -14938,6 +14938,7 @@ class TerminalController {
             if tab.agentState == nil {
                 tab.agentState = .thinking
             }
+            self.updateAgentPowerAssertion()
         }
         return "OK"
     }
@@ -14961,8 +14962,16 @@ class TerminalController {
             if tab.agentPIDs.isEmpty, tab.agentState != nil, tab.agentState != .errored {
                 tab.agentState = .done
             }
+            self.updateAgentPowerAssertion()
         }
         return "OK"
+    }
+
+    /// Reconciles the idle-sleep power assertion against whether any tab in the
+    /// active window currently has a live agent PID registered. Must run on main.
+    private func updateAgentPowerAssertion() {
+        let hasLiveAgents = tabManager?.tabs.contains { !$0.agentPIDs.isEmpty } ?? false
+        AgentPowerAssertion.shared.update(hasLiveAgents: hasLiveAgents)
     }
 
     /// Register agent session attribution (session id, surface, cwd, account) reported by the

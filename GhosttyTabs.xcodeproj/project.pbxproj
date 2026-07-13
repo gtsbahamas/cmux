@@ -30,6 +30,7 @@
 		CA0000E1CA0000E1CA0000E1 /* ClaudeLimitPatterns.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0000E2CA0000E2CA0000E2 /* ClaudeLimitPatterns.swift */; };
 		CA000101CA000101CA000101 /* ClaudeUsageFetcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA000102CA000102CA000102 /* ClaudeUsageFetcher.swift */; };
 		KG0000A1KG0000A1KG0000A1 /* KittyGraphics.swift in Sources */ = {isa = PBXBuildFile; fileRef = KG0000A2KG0000A2KG0000A2 /* KittyGraphics.swift */; };
+		CA0012A1CA0012A1CA0012A1 /* AgentPowerAssertion.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0012A2CA0012A2CA0012A2 /* AgentPowerAssertion.swift */; };
 		A5001601 /* SentryHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001600 /* SentryHelper.swift */; };
 		A5001621 /* AppleScriptSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001620 /* AppleScriptSupport.swift */; };
 		D1320AA0D1320AA0D1320AA1 /* AppIconDockTilePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1320AA0D1320AA0D1320AA4 /* AppIconDockTilePlugin.swift */; };
@@ -247,6 +248,7 @@
 			CA0000E2CA0000E2CA0000E2 /* ClaudeLimitPatterns.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeLimitPatterns.swift; sourceTree = "<group>"; };
 			CA000102CA000102CA000102 /* ClaudeUsageFetcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeUsageFetcher.swift; sourceTree = "<group>"; };
 			KG0000A2KG0000A2KG0000A2 /* KittyGraphics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KittyGraphics.swift; sourceTree = "<group>"; };
+			CA0012A2CA0012A2CA0012A2 /* AgentPowerAssertion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPowerAssertion.swift; sourceTree = "<group>"; };
 		A5001410 /* Panel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels/Panel.swift; sourceTree = "<group>"; };
 		A5001411 /* TerminalPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels/TerminalPanel.swift; sourceTree = "<group>"; };
 		A5001412 /* BrowserPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels/BrowserPanel.swift; sourceTree = "<group>"; };
@@ -502,6 +504,7 @@
 				CA0000E2CA0000E2CA0000E2 /* ClaudeLimitPatterns.swift */,
 				CA000102CA000102CA000102 /* ClaudeUsageFetcher.swift */,
 				KG0000A2KG0000A2KG0000A2 /* KittyGraphics.swift */,
+				CA0012A2CA0012A2CA0012A2 /* AgentPowerAssertion.swift */,
 				A5001600 /* SentryHelper.swift */,
 				A5001620 /* AppleScriptSupport.swift */,
 				D1320AA0D1320AA0D1320AA4 /* AppIconDockTilePlugin.swift */,
@@ -837,6 +840,7 @@
 				CA0000E1CA0000E1CA0000E1 /* ClaudeLimitPatterns.swift in Sources */,
 				CA000101CA000101CA000101 /* ClaudeUsageFetcher.swift in Sources */,
 				KG0000A1KG0000A1KG0000A1 /* KittyGraphics.swift in Sources */,
+				CA0012A1CA0012A1CA0012A1 /* AgentPowerAssertion.swift in Sources */,
 				A5001601 /* SentryHelper.swift in Sources */,
 				A5001621 /* AppleScriptSupport.swift in Sources */,
 				A5001093 /* AppDelegate.swift in Sources */,
