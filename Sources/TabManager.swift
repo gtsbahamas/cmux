@@ -4,6 +4,7 @@ import Foundation
 import Bonsplit
 import CoreVideo
 import Combine
+import CryptoKit
 
 // MARK: - Tab Type Alias for Backwards Compatibility
 // The old Tab class is replaced by Workspace
@@ -1002,6 +1003,15 @@ class TabManager: ObservableObject {
     /// to a workspace tab; this event isn't tied to any particular one, so it
     /// anchors to `selectedTabId`. If there's no selected tab (no workspaces
     /// open), the notification is skipped — there's nowhere to attach it.
+    ///
+    /// The `surfaceId` is a deterministic per-account synthetic id (see
+    /// `invalidTokenNotificationSurfaceId`), NOT `nil`. The store keys each
+    /// notification's unique slot on `(tabId, surfaceId)` and evicts any
+    /// existing notification for that exact key. A bare `(selectedTabId, nil)`
+    /// slot would let a second invalid account in the same poll cycle erase
+    /// the first (the account name lives only in the body), and would collide
+    /// with unrelated tab-level `surfaceId: nil` notifications. A distinct id
+    /// per account gives each its own slot.
     private func notifyClaudeAccountTokenInvalid(accountName: String) {
         guard let tabId = selectedTabId else { return }
         let title = String(
@@ -1014,11 +1024,45 @@ class TabManager: ObservableObject {
         )
         AppDelegate.shared?.notificationStore?.addNotification(
             tabId: tabId,
-            surfaceId: nil,
+            surfaceId: Self.invalidTokenNotificationSurfaceId(forAccount: accountName),
             title: title,
             subtitle: "",
             body: body
         )
+    }
+
+    /// Deterministic, per-account synthetic surface id for the invalid-token
+    /// notification slot. Derived as a name-based (v5) UUID from the account
+    /// name under a fixed namespace, so:
+    ///   - it is stable for a given account (a still-invalid account maps to
+    ///     the same slot — though re-notify is already gated upstream by the
+    ///     false→true transition check, so the slot never re-fires on its own);
+    ///   - it is distinct across account names (two accounts going invalid in
+    ///     one poll cycle occupy separate slots and don't overwrite each other);
+    ///   - its version nibble is `5`, so it can never equal a real panel's
+    ///     random v4 `UUID()` — no collision with an actual surface, and never
+    ///     the bare `nil` slot that tab-level notifications use.
+    /// (A synthetic surface maps to no real panel, so click-to-open is a
+    /// no-op for this notification — acceptable, since its remedy is a CLI
+    /// command, not a panel to navigate to.)
+    private static func invalidTokenNotificationSurfaceId(forAccount name: String) -> UUID {
+        // Fixed namespace: a one-off random UUID reserved for this purpose.
+        let namespace = UUID(uuidString: "B7F3A1C2-9D4E-4A5B-8C6D-0E1F2A3B4C5D")!
+        var namespaceUUID = namespace.uuid
+        let namespaceData = withUnsafeBytes(of: &namespaceUUID) { Data($0) }
+        var hasher = Insecure.SHA1()
+        hasher.update(data: namespaceData)
+        hasher.update(data: Data(name.utf8))
+        var bytes = Array(hasher.finalize().prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x50  // version 5 (name-based, SHA-1)
+        bytes[8] = (bytes[8] & 0x3F) | 0x80  // RFC 4122 variant
+        let uuidBytes: uuid_t = (
+            bytes[0], bytes[1], bytes[2], bytes[3],
+            bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11],
+            bytes[12], bytes[13], bytes[14], bytes[15]
+        )
+        return UUID(uuid: uuidBytes)
     }
 
     private func refreshTrackedWorkspaceGitMetadata() {
