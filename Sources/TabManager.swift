@@ -700,6 +700,7 @@ class TabManager: ObservableObject {
     private static let initialWorkspaceGitProbeDelays: [TimeInterval] = [0, 0.5, 1.5, 3.0, 6.0, 10.0]
     private static let workspaceGitMetadataPollInterval: TimeInterval = 30
     private static let selectedWorkspaceGitMetadataPollInterval: TimeInterval = 5
+    private static let claudeUsagePollInterval: TimeInterval = 300
     private nonisolated static let workspacePullRequestProbeTimeout: TimeInterval = 5.0
     @Published var selectedTabId: UUID? {
         willSet {
@@ -823,6 +824,7 @@ class TabManager: ObservableObject {
     private var agentPIDSweepTimer: DispatchSourceTimer?
     private var workspaceGitMetadataPollTimer: DispatchSourceTimer?
     private var selectedWorkspaceGitMetadataPollTimer: DispatchSourceTimer?
+    private var claudeUsagePollTimer: DispatchSourceTimer?
 #if DEBUG
     private var debugWorkspaceSwitchCounter: UInt64 = 0
     private var debugWorkspaceSwitchId: UInt64 = 0
@@ -871,6 +873,7 @@ class TabManager: ObservableObject {
         startAgentPIDSweepTimer()
         startWorkspaceGitMetadataPollTimer()
         startSelectedWorkspaceGitMetadataPollTimer()
+        startUsagePollTimer()
 #if DEBUG
         setupUITestFocusShortcutsIfNeeded()
         setupSplitCloseRightUITestIfNeeded()
@@ -884,6 +887,7 @@ class TabManager: ObservableObject {
         agentPIDSweepTimer?.cancel()
         workspaceGitMetadataPollTimer?.cancel()
         selectedWorkspaceGitMetadataPollTimer?.cancel()
+        claudeUsagePollTimer?.cancel()
     }
 
     // MARK: - Agent PID Sweep
@@ -939,6 +943,82 @@ class TabManager: ObservableObject {
         }
         timer.resume()
         selectedWorkspaceGitMetadataPollTimer = timer
+    }
+
+    // MARK: - Claude Account Usage Polling
+
+    /// Periodically refreshes per-account Claude usage (session/week/per-model
+    /// percentages) via `ClaudeUsageFetcher`, so sidebar/status surfaces and
+    /// the `account.usage.get` socket handler have reasonably fresh data
+    /// without requiring a manual poll.
+    private func startUsagePollTimer() {
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        let interval = Self.claudeUsagePollInterval
+        timer.schedule(deadline: .now() + interval, repeating: interval)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.pollUsageNow()
+            }
+        }
+        timer.resume()
+        claudeUsagePollTimer = timer
+    }
+
+    /// Fetches usage for every configured Claude account and updates
+    /// `ClaudeAccountStore`. Exposed beyond the timer so the account-rotation
+    /// orchestrator can force a fresh read right after switching accounts,
+    /// and so the `account.usage.get` socket handler (`TerminalController`)
+    /// can request an on-demand refresh.
+    func pollUsageNow() {
+        let store = ClaudeAccountStore.shared
+        for account in store.accounts() {
+            guard let token = store.token(for: account.name) else { continue }
+            let accountName = account.name
+            let wasInvalid = account.invalid
+            ClaudeUsageFetcher.fetch(token: token) { [weak self] outcome in
+                switch outcome {
+                case .usage(let usage):
+                    store.updateUsage(name: accountName, usage: usage)
+                case .invalidToken:
+                    store.markInvalid(name: accountName)
+                    // Dedup: notify only on the false -> true transition, so a
+                    // token that stays invalid across many 5-minute poll
+                    // cycles doesn't spam a fresh notification every time.
+                    guard !wasInvalid else { return }
+                    DispatchQueue.main.async { [weak self] in
+                        self?.notifyClaudeAccountTokenInvalid(accountName: accountName)
+                    }
+                case .unavailable:
+                    break
+                }
+            }
+        }
+    }
+
+    /// Posts a one-time notification that a Claude account's token is
+    /// invalid. `TerminalNotificationStore` notifications are always scoped
+    /// to a workspace tab; this event isn't tied to any particular one, so it
+    /// anchors to `selectedTabId`. If there's no selected tab (no workspaces
+    /// open), the notification is skipped — there's nowhere to attach it.
+    private func notifyClaudeAccountTokenInvalid(accountName: String) {
+        guard let tabId = selectedTabId else { return }
+        let title = String(
+            localized: "notifications.claudeAccountInvalid.title",
+            defaultValue: "Claude account token invalid"
+        )
+        let body = String(
+            localized: "notifications.claudeAccountInvalid.body",
+            defaultValue: "Claude account '\(accountName)' token is invalid — re-add it with cmux account add"
+        )
+        AppDelegate.shared?.notificationStore?.addNotification(
+            tabId: tabId,
+            surfaceId: nil,
+            title: title,
+            subtitle: "",
+            body: body
+        )
     }
 
     private func refreshTrackedWorkspaceGitMetadata() {

@@ -45044,6 +45044,40 @@
         }
       }
     },
+    "notifications.claudeAccountInvalid.body": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude account '%@' token is invalid — re-add it with cmux account add"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude アカウント「%@」のトークンが無効です。cmux account add で再登録してください"
+          }
+        }
+      }
+    },
+    "notifications.claudeAccountInvalid.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude account token invalid"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude アカウントのトークンが無効です"
+          }
+        }
+      }
+    },
     "notifications.clearAll": {
       "extractionState": "manual",
       "localizations": {
