@@ -355,6 +355,7 @@ extension Workspace {
         statusEntries.removeAll()
         agentPIDs.removeAll()
         agentSession = nil
+        pendingRotation = nil
         logEntries = snapshot.logEntries.map { entry in
             SidebarLogEntry(
                 message: entry.message,
@@ -982,6 +983,25 @@ extension Workspace {
             if let observer { NotificationCenter.default.removeObserver(observer) }
             NSLog("[CmuxConfig] surface not ready after 3s, dropping command (%d chars)", text.count)
         }
+    }
+
+    /// Sends `text` to this workspace's agent pane, used by the fleet-switcher
+    /// rotation orchestrator to `claude --resume <sessionId>` / `continue` on the
+    /// correct pane. Resolves the pane with the Task-9 idiom: prefer the agent's
+    /// own attributed surface (`agentSession.surfaceId`), falling back to the
+    /// currently focused terminal. This is input, not focus — it does not change
+    /// app/window/pane focus (socket focus policy).
+    func sendCommandToAgentPane(_ text: String) {
+        let panel: TerminalPanel?
+        if let surfaceIdString = agentSession?.surfaceId,
+           let surfaceId = UUID(uuidString: surfaceIdString),
+           let resolved = terminalPanel(for: surfaceId) {
+            panel = resolved
+        } else {
+            panel = focusedTerminalPanel
+        }
+        guard let panel else { return }
+        sendInputWhenReady(text, to: panel)
     }
 }
 
@@ -5647,6 +5667,11 @@ final class Workspace: Identifiable, ObservableObject {
     /// rotation orchestrator to `claude --resume <session-id>` on the correct pane.
     /// Plain var (not @Published) — no UI reads this.
     var agentSession: AgentSessionInfo?
+    /// Transient fleet-switcher rotation state while this workspace's agent is
+    /// mid-rotation (see `ClaudeRotationOrchestrator`). Plain var (not
+    /// @Published) — like `agentSession`, no UI observes it, so mutating it never
+    /// triggers a sidebar/latency-sensitive re-render.
+    var pendingRotation: PendingRotation?
     private var restoredTerminalScrollbackByPanelId: [UUID: String] = [:]
 
     private func sidebarObservationSignal<Value: Equatable>(
@@ -6656,6 +6681,7 @@ final class Workspace: Identifiable, ObservableObject {
         statusEntries.removeAll()
         agentPIDs.removeAll()
         agentSession = nil
+        pendingRotation = nil
         logEntries.removeAll()
         progress = nil
         gitBranch = nil

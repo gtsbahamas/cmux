@@ -14991,6 +14991,9 @@ class TerminalController {
 #if DEBUG
             dlog("agent.session.set sid=\(sessionId) surface=\(surfaceId ?? "-") account=\(account ?? "-")")
 #endif
+            // A resumed session registering here is the fleet-switcher's signal
+            // to nudge the rotated agent to continue (Task 11, step 8).
+            tab.owningTabManager?.claudeRotationOrchestrator.handleAgentSessionStarted(workspace: tab)
         }
         return "OK"
     }

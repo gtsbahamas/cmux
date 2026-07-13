@@ -25,6 +25,7 @@
 		A5001501 /* UITestRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001511 /* UITestRecorder.swift */; };
 		A5001226 /* SocketControlSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001225 /* SocketControlSettings.swift */; };
 		CA0000A1CA0000A1CA0000A1 /* ClaudeAccountStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0000A2CA0000A2CA0000A2 /* ClaudeAccountStore.swift */; };
+		CA0011A1CA0011A1CA0011A1 /* ClaudeRotationOrchestrator.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0011A2CA0011A2CA0011A2 /* ClaudeRotationOrchestrator.swift */; };
 		CA0000C1CA0000C1CA0000C1 /* ClaudeAccountSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0000C2CA0000C2CA0000C2 /* ClaudeAccountSelection.swift */; };
 		CA0000E1CA0000E1CA0000E1 /* ClaudeLimitPatterns.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0000E2CA0000E2CA0000E2 /* ClaudeLimitPatterns.swift */; };
 		CA000101CA000101CA000101 /* ClaudeUsageFetcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA000102CA000102CA000102 /* ClaudeUsageFetcher.swift */; };
@@ -115,6 +116,7 @@
 					F7000000A1B2C3D4E5F60718 /* WorkspaceContentViewVisibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7000001A1B2C3D4E5F60718 /* WorkspaceContentViewVisibilityTests.swift */; };
 					F8000000A1B2C3D4E5F60718 /* SocketControlPasswordStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8000001A1B2C3D4E5F60718 /* SocketControlPasswordStoreTests.swift */; };
 					CA0000B1CA0000B1CA0000B1 /* ClaudeAccountStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0000B2CA0000B2CA0000B2 /* ClaudeAccountStoreTests.swift */; };
+					CA0011B1CA0011B1CA0011B1 /* ClaudeRotationOrchestratorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0011B2CA0011B2CA0011B2 /* ClaudeRotationOrchestratorTests.swift */; };
 					CA0000D1CA0000D1CA0000D1 /* ClaudeAccountSelectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0000D2CA0000D2CA0000D2 /* ClaudeAccountSelectionTests.swift */; };
 					CA0000F1CA0000F1CA0000F1 /* ClaudeLimitPatternsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0000F2CA0000F2CA0000F2 /* ClaudeLimitPatternsTests.swift */; };
 					CA000111CA000111CA000111 /* ClaudeUsageFetcherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA000112CA000112CA000112 /* ClaudeUsageFetcherTests.swift */; };
@@ -240,6 +242,7 @@
 			A5001520 /* PostHogAnalytics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PostHogAnalytics.swift; sourceTree = "<group>"; };
 			A5001225 /* SocketControlSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SocketControlSettings.swift; sourceTree = "<group>"; };
 			CA0000A2CA0000A2CA0000A2 /* ClaudeAccountStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeAccountStore.swift; sourceTree = "<group>"; };
+			CA0011A2CA0011A2CA0011A2 /* ClaudeRotationOrchestrator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeRotationOrchestrator.swift; sourceTree = "<group>"; };
 			CA0000C2CA0000C2CA0000C2 /* ClaudeAccountSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeAccountSelection.swift; sourceTree = "<group>"; };
 			CA0000E2CA0000E2CA0000E2 /* ClaudeLimitPatterns.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeLimitPatterns.swift; sourceTree = "<group>"; };
 			CA000102CA000102CA000102 /* ClaudeUsageFetcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeUsageFetcher.swift; sourceTree = "<group>"; };
@@ -320,6 +323,7 @@
 				F7000001A1B2C3D4E5F60718 /* WorkspaceContentViewVisibilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceContentViewVisibilityTests.swift; sourceTree = "<group>"; };
 					F8000001A1B2C3D4E5F60718 /* SocketControlPasswordStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SocketControlPasswordStoreTests.swift; sourceTree = "<group>"; };
 					CA0000B2CA0000B2CA0000B2 /* ClaudeAccountStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeAccountStoreTests.swift; sourceTree = "<group>"; };
+					CA0011B2CA0011B2CA0011B2 /* ClaudeRotationOrchestratorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeRotationOrchestratorTests.swift; sourceTree = "<group>"; };
 					CA0000D2CA0000D2CA0000D2 /* ClaudeAccountSelectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeAccountSelectionTests.swift; sourceTree = "<group>"; };
 					CA0000F2CA0000F2CA0000F2 /* ClaudeLimitPatternsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeLimitPatternsTests.swift; sourceTree = "<group>"; };
 					CA000112CA000112CA000112 /* ClaudeUsageFetcherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeUsageFetcherTests.swift; sourceTree = "<group>"; };
@@ -493,6 +497,7 @@
 				A5001545 /* TerminalSSHSessionDetector.swift */,
 				A5001225 /* SocketControlSettings.swift */,
 				CA0000A2CA0000A2CA0000A2 /* ClaudeAccountStore.swift */,
+				CA0011A2CA0011A2CA0011A2 /* ClaudeRotationOrchestrator.swift */,
 				CA0000C2CA0000C2CA0000C2 /* ClaudeAccountSelection.swift */,
 				CA0000E2CA0000E2CA0000E2 /* ClaudeLimitPatterns.swift */,
 				CA000102CA000102CA000102 /* ClaudeUsageFetcher.swift */,
@@ -610,6 +615,7 @@
 					F7000001A1B2C3D4E5F60718 /* WorkspaceContentViewVisibilityTests.swift */,
 					F8000001A1B2C3D4E5F60718 /* SocketControlPasswordStoreTests.swift */,
 					CA0000B2CA0000B2CA0000B2 /* ClaudeAccountStoreTests.swift */,
+					CA0011B2CA0011B2CA0011B2 /* ClaudeRotationOrchestratorTests.swift */,
 					CA0000D2CA0000D2CA0000D2 /* ClaudeAccountSelectionTests.swift */,
 					CA0000F2CA0000F2CA0000F2 /* ClaudeLimitPatternsTests.swift */,
 					CA000112CA000112CA000112 /* ClaudeUsageFetcherTests.swift */,
@@ -826,6 +832,7 @@
 				A5001543 /* TerminalSSHSessionDetector.swift in Sources */,
 				A5001226 /* SocketControlSettings.swift in Sources */,
 				CA0000A1CA0000A1CA0000A1 /* ClaudeAccountStore.swift in Sources */,
+				CA0011A1CA0011A1CA0011A1 /* ClaudeRotationOrchestrator.swift in Sources */,
 				CA0000C1CA0000C1CA0000C1 /* ClaudeAccountSelection.swift in Sources */,
 				CA0000E1CA0000E1CA0000E1 /* ClaudeLimitPatterns.swift in Sources */,
 				CA000101CA000101CA000101 /* ClaudeUsageFetcher.swift in Sources */,
@@ -917,6 +924,7 @@
 					F7000000A1B2C3D4E5F60718 /* WorkspaceContentViewVisibilityTests.swift in Sources */,
 					F8000000A1B2C3D4E5F60718 /* SocketControlPasswordStoreTests.swift in Sources */,
 					CA0000B1CA0000B1CA0000B1 /* ClaudeAccountStoreTests.swift in Sources */,
+					CA0011B1CA0011B1CA0011B1 /* ClaudeRotationOrchestratorTests.swift in Sources */,
 					CA0000D1CA0000D1CA0000D1 /* ClaudeAccountSelectionTests.swift in Sources */,
 					CA0000F1CA0000F1CA0000F1 /* ClaudeLimitPatternsTests.swift in Sources */,
 					CA000111CA000111CA000111 /* ClaudeUsageFetcherTests.swift in Sources */,

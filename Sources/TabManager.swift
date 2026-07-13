@@ -703,6 +703,7 @@ class TabManager: ObservableObject {
     private static let selectedWorkspaceGitMetadataPollInterval: TimeInterval = 5
     private static let claudeUsagePollInterval: TimeInterval = 300
     private static let limitWatchInterval: TimeInterval = 2
+    private static let claudeCapacityRestoreInterval: TimeInterval = 60
     private nonisolated static let workspacePullRequestProbeTimeout: TimeInterval = 5.0
     @Published var selectedTabId: UUID? {
         willSet {
@@ -828,10 +829,41 @@ class TabManager: ObservableObject {
     private var selectedWorkspaceGitMetadataPollTimer: DispatchSourceTimer?
     private var claudeUsagePollTimer: DispatchSourceTimer?
     private var limitWatchTimer: DispatchSourceTimer?
+    private var claudeCapacityRestoreTimer: DispatchSourceTimer?
     /// Invoked on main when `sweepForLimitBanners` finds a Claude usage-limit banner
     /// in a `.thinking` pane's recent terminal output. Registered by the fleet-switcher
     /// rotation orchestrator (Task 11); unset here.
     var onLimitDetected: ((Workspace, LimitMatch) -> Void)?
+
+    /// The fleet-switcher rotation orchestrator (Task 11). Owned here; wired with
+    /// production `Effects` (real `Darwin.kill`, GCD scheduling, agent-pane input,
+    /// notification sink) and driven via `onLimitDetected`, the
+    /// `set_agent_session` handler (`handleAgentSessionStarted`), and the capacity
+    /// timer below (`handleCapacityRestored`).
+    lazy var claudeRotationOrchestrator: ClaudeRotationOrchestrator = {
+        ClaudeRotationOrchestrator(
+            store: ClaudeAccountStore.shared,
+            effects: ClaudeRotationOrchestrator.Effects(
+                kill: { Darwin.kill($0, $1) },
+                isAlive: { Darwin.kill($0, 0) == 0 },
+                send: { workspace, text in workspace.sendCommandToAgentPane(text) },
+                notify: { workspace, title, body in
+                    TerminalNotificationStore.shared.addNotification(
+                        tabId: workspace.id,
+                        surfaceId: workspace.agentSession?.surfaceId.flatMap { UUID(uuidString: $0) },
+                        title: title,
+                        subtitle: "",
+                        body: body
+                    )
+                },
+                now: { Date() },
+                after: { delay, work in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+                },
+                workspaces: { [weak self] in self?.tabs ?? [] }
+            )
+        )
+    }()
 #if DEBUG
     private var debugWorkspaceSwitchCounter: UInt64 = 0
     private var debugWorkspaceSwitchId: UInt64 = 0
@@ -882,6 +914,14 @@ class TabManager: ObservableObject {
         startSelectedWorkspaceGitMetadataPollTimer()
         startUsagePollTimer()
         startLimitWatchTimer()
+        startClaudeCapacityRestoreTimer()
+        // Route detected usage-limit banners into the rotation orchestrator.
+        onLimitDetected = { [weak self] workspace, match in
+            guard let self else { return }
+            let model: String
+            if case let .model(name) = match.scope { model = name } else { model = "" }
+            self.claudeRotationOrchestrator.handleLimitHit(workspace: workspace, match: match, model: model)
+        }
 #if DEBUG
         setupUITestFocusShortcutsIfNeeded()
         setupSplitCloseRightUITestIfNeeded()
@@ -897,6 +937,7 @@ class TabManager: ObservableObject {
         selectedWorkspaceGitMetadataPollTimer?.cancel()
         claudeUsagePollTimer?.cancel()
         limitWatchTimer?.cancel()
+        claudeCapacityRestoreTimer?.cancel()
     }
 
     // MARK: - Agent PID Sweep
@@ -1096,6 +1137,27 @@ class TabManager: ObservableObject {
         }
         timer.resume()
         limitWatchTimer = timer
+    }
+
+    /// Periodically nudges the rotation orchestrator to re-check parked
+    /// workspaces (Task 11, step 9): when an account's `dryUntil` expires or a
+    /// usage refresh frees capacity, any workspace parked because every account
+    /// was dry can resume. Also refreshes usage first so the selection sees
+    /// current headroom. Off-hot-path (60 s cadence, main hop only to act).
+    private func startClaudeCapacityRestoreTimer() {
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        let interval = Self.claudeCapacityRestoreInterval
+        timer.schedule(deadline: .now() + interval, repeating: interval)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.pollUsageNow()
+                self.claudeRotationOrchestrator.handleCapacityRestored()
+            }
+        }
+        timer.resume()
+        claudeCapacityRestoreTimer = timer
     }
 
     /// Resolves which terminal panel to read for a `.thinking` tab's banner
